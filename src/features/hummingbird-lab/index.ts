@@ -1,0 +1,1 @@
+export { HummingbirdLabPage } from './HummingbirdLabPage';

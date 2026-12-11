@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+/*
+ * ─────────────────────────────────────────────────────────────
+ * 全局主题：shadcn/ui 语义化 CSS 变量 + 交易终端专用色
+ * - 所有组件只允许使用语义类名（bg-card / text-muted-foreground / text-buy …），
+ *   禁止再直接写 slate / emerald / rose 等 Tailwind 原始色板或 hex。
+ * - 换主题只需修改本文件 :root 中的变量值。
+ * - 与 ExchangeBase 一致采用 shadcn「neutral」中性灰体系。
+ * ─────────────────────────────────────────────────────────────
+ */
+
+@custom-variant dark (&:is(.dark *));
+
+/* 参照 ExchangeBase：仅在切换主题预设期间启用原生绘制属性过渡，彻底避免 @property 引发的闪烁 */
+html[data-theme-transition="on"],
+html[data-theme-transition="on"] *,
+html[data-theme-transition="on"] *::before,
+html[data-theme-transition="on"] *::after {
+  transition:
+    background-color 450ms ease-in-out,
+    color 450ms ease-in-out,
+    border-color 450ms ease-in-out,
+    box-shadow 450ms ease-in-out,
+    fill 450ms ease-in-out,
+    stroke 450ms ease-in-out !important;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* 圆角基准 */
+  --radius: 0.5rem;
+
+  /* ── shadcn/ui 标准语义色（暗色中性灰） ── */
+  --background: #0b0d10; /* 页面最底层 */
+  --foreground: #eaecef; /* 主文字 */
+
+  --card: #131519; /* 面板 / 卡片 */
+  --card-foreground: #eaecef;
+
+  --popover: #181b20; /* 浮层 / Toast / 弹窗 */
+  --popover-foreground: #eaecef;
+
+  --primary: #eaecef; /* 主按钮：近白底 + 深色字（shadcn neutral 风格） */
+  --primary-foreground: #0b0d10;
+
+  --secondary: #1e2126; /* 次级按钮 / 选中态底 */
+  --secondary-foreground: #eaecef;
+
+  --muted: #181a1f; /* 输入框 / 分段控件底 */
+  --muted-foreground: #848e9c; /* 次要文字 */
+
+  --accent: #262a30; /* hover 底 */
+  --accent-foreground: #eaecef;
+
+  --destructive: #f6465d;
+  --destructive-foreground: #ffffff;
+
+  --border: #22262c;
+  --input: #2b3038;
+  --ring: #5e6673;
+
+  /* ── 交易终端专用色（币安配色） ── */
+  --buy: #0ecb81; /* 涨 / 做多 / 买入 */
+  --buy-foreground: #0b0d10;
+  --sell: #f6465d; /* 跌 / 做空 / 卖出 */
+  --sell-foreground: #ffffff;
+  --warning: #f0b90b; /* 强平价 / 资金费率 / 警示 */
+  --warning-foreground: #0b0d10;
+  --ai: #8b8cf8; /* AI 策略 / 智能体标识 */
+  --ai-foreground: #0b0d10;
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-buy: var(--buy);
+  --color-buy-foreground: var(--buy-foreground);
+  --color-sell: var(--sell);
+  --color-sell-foreground: var(--sell-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-ai: var(--ai);
+  --color-ai-foreground: var(--ai-foreground);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body {
+    overscroll-behavior-x: none;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+}
+
+/* 金融数字等宽对齐，防止价格跳动时布局抖动 */
+.font-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 节点画布实时监控连线流动动画（替代 SVG SMIL <animate>，避免重渲染掉帧） */
+@keyframes flow-edge-dash {
+  from {
+    stroke-dashoffset: 10;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.flow-edge-live {
+  animation: flow-edge-dash 0.75s linear infinite;
+}
+
+/* 极简暗色滚动条 */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 25%, transparent);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 45%, transparent);
+}
