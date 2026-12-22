@@ -1,25 +1,25 @@
 import { PanelSkeleton } from '@/shared/ui/PanelSkeleton';
 import { quotePrice } from './quotePrice';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SlidersHorizontal, Maximize2, Minimize2, ExternalLink } from 'lucide-react';
 import { fetchBinanceCandles, fetchBinancePublicJson } from '@/shared/binance/publicRest';
 import { useMarketStore } from '@/shared/binance/marketStore';
-import { useNewsStore } from '@/shared/news-feed/newsStore';
+import { AssetNews } from './AssetNews';
 import { cn } from '@/shared/lib/cn';
 import { summarize } from './detailStats';
 import type { ChartAsset } from './chartAssets';
 
-const sources: Record<string, [string,string]> = {
+export const assetSources: Record<string, [string,string]> = {
   BTC:['bitcoin','bitcoin.org'], ETH:['ethereum','ethereum.org'], SOL:['solana','solana.com'],
   BNB:['binancecoin','bnbchain.org'], XRP:['ripple','xrpl.org'], DOGE:['dogecoin','dogecoin.com'],
   ADA:['cardano','cardano.org'], AVAX:['avalanche-2','avax.network'], LINK:['chainlink','chain.link'], SUI:['sui','sui.io'],
-  UNI:['uniswap','uniswap.org'],
+  UNI:['uniswap','blog.uniswap.org'],
 };
 type Market = { id:string; image:string; market_cap:number; fully_diluted_valuation:number; circulating_supply:number; total_volume:number };
 let cache: { until:number; request:Promise<Market[]> } | undefined;
 function markets() {
   if (!cache || cache.until < Date.now()) {
-    const ids = Object.values(sources).map(([id]) => id).join(',');
+    const ids = Object.values(assetSources).map(([id]) => id).join(',');
     const request = fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids='+ids, {
       signal: AbortSignal.timeout(8000),
     }).then(async r => {
@@ -131,17 +131,12 @@ export function AssetDetail({asset,quote,profile,visible,expanded,toggle}:{
   const needOi = show('合约数据');
   const needMarket = show('市值与供应');
   const coin = symbol.replace('USDT','');
-  const [id,site] = sources[coin] ?? [];
+  const [id,site] = assetSources[coin] ?? [];
   const [stats,setStats] = useState<Stats>();
   const [market,setMarket] = useState<Market>();
   const [oi,setOi] = useState<number>();
   const [failed,fail] = useState(false);
   const [retry,reload] = useState(0);
-  const items = useNewsStore(s=>s.items);
-  const news = useMemo(()=>items.find(item=>{
-    const title = item.title+' '+(item.titleZh??'');
-    return title.includes(asset.nameZh) || new RegExp('\\b'+coin+'\\b','i').test(title);
-  }),[items,coin,asset.nameZh]);
   useEffect(()=>{
     if (!visible || !asset.binanceSymbol) return;
     const controller = new AbortController();
@@ -247,13 +242,7 @@ export function AssetDetail({asset,quote,profile,visible,expanded,toggle}:{
           </div>)}
         </div>
       </section>}
-      {show('相关快讯') && <section>
-        <div className="flex justify-between text-muted-foreground">
-          <span>{news ? news.source+' · '+new Date(news.publishedAt).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '相关快讯'}</span>
-        </div>
-        {news ? <a className="mt-2 block leading-relaxed hover:underline" href={news.link} target="_blank" rel="noreferrer">{news.titleZh || news.title}</a>
-          : <p className="mt-2 text-muted-foreground">暂无匹配的快讯</p>}
-      </section>}
+      {show('相关快讯') && visible && <AssetNews coin={coin} name={asset.nameZh} domain={site} />}
       {seasonal && stats && <section><h3>季节性</h3>{stats.lines.length ? <Seasonality lines={stats.lines}/> : '缺少年初日线'}</section>}
       {show('项目简介') && <section><h3>项目简介</h3><p className="mb-3 leading-relaxed text-muted-foreground">{profile}</p>
         {site && <a className="inline-flex items-center gap-1 text-ai" href={'https://'+site} target="_blank" rel="noreferrer">{site}<ExternalLink size={13}/></a>}

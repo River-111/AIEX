@@ -16,7 +16,7 @@ export const subscribeChartCandles: typeof subscribeCandles = (symbol, interval,
     if (saved && bars.length < saved.length && event !== 'snapshot') {
       const first = bars[0]?.time ?? Infinity;
       listener([...saved.filter(b => b.time < first), ...bars].slice(-200),
-        event === 'update' || event === 'syncing' || event === 'gap' ? event : 'stale');
+        event === 'update' ? event : 'stale');
       return;
     }
     listener(bars, event);

@@ -31,6 +31,7 @@ export interface NewsItem {
   impactBreakdown: string;
   /** 是否已由 DeepSeek 大模型亲手打分与语义判向 */
   aiScored?: boolean;
+  scoringDetails?: string[];
   /** 1.0 - 10.0 兼容 AI 策略引擎冲击分 */
   impactScore: number;
   symbols: SymbolCode[];
@@ -186,6 +187,7 @@ function evaluateHeadlineImpact(title: string, sourceAbbr: string, publishedAt: 
   importance: number;
   volatilityTier: VolatilityTier;
   impactBreakdown: string;
+  scoringDetails: string[];
   category: Exclude<NewsCategory, 'ALL'>;
   symbols: SymbolCode[];
 } {
@@ -206,31 +208,32 @@ function evaluateHeadlineImpact(title: string, sourceAbbr: string, publishedAt: 
     '通胀', '流出', '流入', '批准', '诉讼', '监管', '新高', '抛售', '增持',
   ];
 
-  let catalystScore = 10;
-  extremeCatalysts.forEach((k) => {
-    if (text.includes(k)) catalystScore += 9;
-  });
-  normalCatalysts.forEach((k) => {
-    if (text.includes(k)) catalystScore += 4;
-  });
-  catalystScore = Math.min(35, catalystScore);
+  const matches = (word: string) => text.includes(word);
+  const extreme = extremeCatalysts.filter(matches);
+  const normal = normalCatalysts.filter(matches);
+  const catalystScore = Math.min(35, 10 + extreme.length * 9 + normal.length * 4);
 
   // 3. 标的直击关联度 (0~20)
   const symbols: SymbolCode[] = [];
+  const assets: string[] = [];
   let assetScore = 6;
   if (text.includes('btc') || text.includes('bitcoin') || text.includes('比特币')) {
     symbols.push('BTCUSDT');
+    assets.push('BTC +12');
     assetScore += 12;
   }
   if (text.includes('eth') || text.includes('ethereum') || text.includes('以太坊')) {
     symbols.push('ETHUSDT');
+    assets.push('ETH +10');
     assetScore += 10;
   }
   if (text.includes('sol') || text.includes('solana')) {
     symbols.push('SOLUSDT');
+    assets.push('SOL +8');
     assetScore += 8;
   }
   if (/nvidia|nasdaq|s&p|jpmorgan|gold|dollar|oil|microsoft|openai|anthropic|trump|powell|英伟达|美股|特朗普/i.test(title)) {
+    assets.push('宏观关联 +8');
     assetScore += 8;
   }
   assetScore = Math.min(20, assetScore);
@@ -258,15 +261,6 @@ function evaluateHeadlineImpact(title: string, sourceAbbr: string, publishedAt: 
     '暴涨', '上涨', '突破', '流入', '批准', '降息', '新高', '增持', '买入', '利好',
   ];
 
-  let bearHits = 0;
-  let bullHits = 0;
-  bearishKeywords.forEach((k) => {
-    if (text.includes(k)) bearHits += 1;
-  });
-  bullishKeywords.forEach((k) => {
-    if (text.includes(k)) bullHits += 1;
-  });
-
   // 宏观数据方向（对加密等风险资产）：通胀超预期 / 鹰派 → 利空；通胀降温 / 鸽派 → 利好
   // CPI、非农这类标题常常不含普通涨跌词，不单独处理会被误判为中性
   const macroBearish = [
@@ -281,12 +275,12 @@ function evaluateHeadlineImpact(title: string, sourceAbbr: string, publishedAt: 
     'dovish', 'rate cut', 'yields fall', 'yields drop', 'dollar slides',
     '低于预期', '通胀降温', '鸽派', '降息',
   ];
-  macroBearish.forEach((k) => {
-    if (text.includes(k)) bearHits += 2;
-  });
-  macroBullish.forEach((k) => {
-    if (text.includes(k)) bullHits += 2;
-  });
+  const bearish = bearishKeywords.filter(matches);
+  const bullish = bullishKeywords.filter(matches);
+  const macroBear = macroBearish.filter(matches);
+  const macroBull = macroBullish.filter(matches);
+  const bearHits = bearish.length + macroBear.length * 2;
+  const bullHits = bullish.length + macroBull.length * 2;
 
   let sentiment: NewsSentiment = 'NEUTRAL';
   if (bearHits > bullHits) sentiment = 'BEARISH';
@@ -303,6 +297,11 @@ function evaluateHeadlineImpact(title: string, sourceAbbr: string, publishedAt: 
     importance,
     volatilityTier,
     impactBreakdown,
+    scoringDetails: [
+      `催化从 10 起算，强词每项 +9（${extreme.join('、') || '无'}），普通词每项 +4（${normal.join('、') || '无'}），上限 35。`,
+      `关联从 6 起算，${assets.join('、') || '无额外命中，默认关联 BTC 和 ETH'}，上限 20。评分时距发布 ${ageMin.toFixed(1)} 分钟，时效 ${recencyScore} 分。`,
+      `标题匹配（宏观词计 2 次） · 看多 ${bullHits}（${[...bullish, ...macroBull.map(w => w + '×2')].join('、') || '无'}） · 看空 ${bearHits}（${[...bearish, ...macroBear.map(w => w + '×2')].join('、') || '无'}）`,
+    ],
     category,
     symbols,
   };
@@ -347,6 +346,7 @@ function parseGoogleNewsWireXml(xmlText: string, limit = 30): NewsItem[] {
         importance: meta.importance,
         volatilityTier: meta.volatilityTier,
         impactBreakdown: meta.impactBreakdown,
+        scoringDetails: meta.scoringDetails,
         impactScore: Number((meta.importance / 10).toFixed(1)),
         symbols: meta.symbols,
         publishedAt,
@@ -400,6 +400,7 @@ function parseRssXml(xmlText: string, sourceName: string, limit = 15): NewsItem[
         importance: meta.importance,
         volatilityTier: meta.volatilityTier,
         impactBreakdown: meta.impactBreakdown,
+        scoringDetails: meta.scoringDetails,
         impactScore: Number((meta.importance / 10).toFixed(1)),
         symbols: meta.symbols,
         publishedAt,
@@ -459,6 +460,11 @@ function applyEnrichmentToItem(item: NewsItem, en: HeadlineEnrichment): NewsItem
     sentiment: en.sentiment,
     impactBreakdown: `DeepSeek 评估：${en.reason}`,
     aiScored: true,
+    scoringDetails: [
+      en.rawImpact === null ? '模型未给出有效分数，沿用系统默认 50 分。'
+        : `DeepSeek 根据标题评估短期影响${en.rawImpact == null ? '' : '，原始值 ' + en.rawImpact}，取整并限制在 10–98 分。模型未提供逐项权重。`,
+      '评分区间 · 10–44 低影响，45–64 行业动态，65–81 高波动事件，82–98 重大催化。',
+    ],
   };
 }
 

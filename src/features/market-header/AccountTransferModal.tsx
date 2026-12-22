@@ -5,7 +5,7 @@ import { ArrowDownUp, ArrowRight, Bot, Wallet, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cn, formatUsd } from '@/shared/lib/cn';
 import { springSnappy } from '@/shared/motion/presets';
-import { type TransferDirection, usePaperStore } from '@/shared/paper-engine/paperStore';
+import { type TransferDirection, transferLabel, usePaperStore } from '@/shared/paper-engine/paperStore';
 
 const QUICK_PCTS = [0.25, 0.5, 0.75, 1];
 const QUICK_AMOUNTS = [1_000, 10_000, 50_000];
@@ -58,7 +58,7 @@ export function AccountTransferModal({
   };
 
   const handleSetPct = (pct: number) => {
-    const val = +(maxTransferable * pct).toFixed(2);
+    const val = Math.floor(maxTransferable * pct * 100 + 1e-7) / 100;
     setAmountInput(val > 0 ? String(val) : '');
     setErrorMsg('');
   };
@@ -276,18 +276,19 @@ export function AccountTransferModal({
                   </div>
                   <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5 text-[11px] font-tabular">
                     {transfers.slice(0, 6).map((trf) => {
-                      const inToAi = trf.direction === 'MAIN_TO_AI';
+                      const incoming = trf.direction.startsWith('MAIN_');
+                      const outgoing = trf.direction.endsWith('_MAIN');
                       return (
                         <div
                           key={trf.id}
                           className="flex items-center justify-between rounded bg-muted/40 px-2 py-1"
                         >
                           <span className="text-muted-foreground">
-                            {inToAi ? '主账户 → AI 交易账户' : 'AI 交易账户 → 主账户'}
+                            {transferLabel(trf)}
                           </span>
                           <div className="flex items-center gap-2">
-                            <span className={cn('font-semibold', inToAi ? 'text-buy' : 'text-ai')}>
-                              {inToAi ? '+' : '-'}
+                            <span className={cn('font-semibold', incoming ? 'text-buy' : outgoing ? 'text-sell' : 'text-foreground')}>
+                              {incoming ? '+' : outgoing ? '-' : ''}
                               {formatUsd(trf.amount)} U
                             </span>
                             <span className="text-[10px] text-muted-foreground/75">

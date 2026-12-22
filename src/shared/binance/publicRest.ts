@@ -36,7 +36,8 @@ export async function fetchBinancePublicJson<T>(pathAndQuery: string, signal?: A
       signal?.throwIfAborted();
       if (restDelay()) throw new Error('Binance REST cooling down');
       const history = pathAndQuery.startsWith('/fapi/v1/klines?');
-      const timeout = AbortSignal.timeout(history ? 15000 : 5000);
+      const aggregates = pathAndQuery.startsWith('/fapi/v1/aggTrades?');
+      const timeout = AbortSignal.timeout(aggregates ? 20_000 : history ? 15_000 : 5_000);
       return fetch(base + pathAndQuery, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     };
     try {

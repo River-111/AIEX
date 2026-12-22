@@ -73,7 +73,7 @@ export function chartMark(ctx: Context, snapshot: ChartSnapshot, mark: ChartMark
 }
 
 export function checkPrice(ctx: Context, snapshot: ChartSnapshot) {
-  if (!sameChart(ctx, snapshot) || ctx.replay || !['snapshot','update','syncing','gap'].includes(ctx.liveEvent)) return;
+  if (!sameChart(ctx, snapshot) || ctx.replay || !['snapshot','update'].includes(ctx.liveEvent)) return;
   const price = ctx.bars.at(-1)?.close;
   if (price && price > 0 && Number.isFinite(price)) return price;
 }

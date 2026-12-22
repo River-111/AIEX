@@ -10,13 +10,14 @@ import type {
 } from './types';
 import { usePaperStore } from '@/shared/paper-engine/paperStore';
 import { fetchBinancePublicJson, restDelay } from './publicRest';
-import { applyCandleTrades, refreshCandles, setFeedConnected, setTradeSync, subscribeCandles, watchCandleSymbols } from './candleFeed';
-import { createTradeSequence, parseAggregate, type TradeCursor } from './tradeSequence';
+import { applyCandleTrades, refreshCandles, setFeedConnected, subscribeCandles, watchCandleSymbols } from './candleFeed';
+import { createLiveSequence, parseAggregate } from './tradeSequence';
 
 interface MarketState {
   contracts: string[];
   activeSymbol: SymbolCode;
   status: FeedConnectionStatus;
+  feedVersion: number;
   reconnectNonce: number;
   tickers: Record<SymbolCode, SymbolTicker>;
   candles: CandleBar[];
@@ -24,6 +25,7 @@ interface MarketState {
   candlesVersion: number;
   bids: OrderbookLevel[];
   asks: OrderbookLevel[];
+  depthTime: number;
   recentTrades: MarketTrade[];
 
   setActiveSymbol: (symbol: SymbolCode) => void;
@@ -53,6 +55,7 @@ export const useMarketStore = create<MarketState>((set) => ({
   contracts: defaults,
   activeSymbol: 'BTCUSDT',
   status: 'connecting',
+  feedVersion: 0,
   reconnectNonce: 0,
   tickers: {
     BTCUSDT: createEmptyTicker('BTCUSDT'),
@@ -63,6 +66,7 @@ export const useMarketStore = create<MarketState>((set) => ({
   candlesVersion: 0,
   bids: [],
   asks: [],
+  depthTime: 0,
   recentTrades: [],
 
   setActiveSymbol: (symbol) =>
@@ -73,6 +77,7 @@ export const useMarketStore = create<MarketState>((set) => ({
       candlesVersion: s.candlesVersion + 1,
       bids: [],
       asks: [],
+      depthTime: 0,
       recentTrades: [],
     }),
 
@@ -84,7 +89,7 @@ export const useMarketStore = create<MarketState>((set) => ({
 }));
 
 type Levels = Array<[string, string]>;
-function depth(levels: Levels): OrderbookLevel[] {
+function depthLevels(levels: Levels): OrderbookLevel[] {
   let total = 0;
   return levels.slice(0, 10).map(([p,q]) => {
     const qty = Number(q);
@@ -96,11 +101,12 @@ function depth(levels: Levels): OrderbookLevel[] {
 async function loadQuote(symbol: SymbolCode, signal: AbortSignal) {
   const ticker = await fetchBinancePublicJson<Record<string, string>>(
     '/fapi/v1/ticker/24hr?symbol=' + symbol, signal);
-  if (signal.aborted) return;
+  if (signal.aborted || (ticker.symbol && ticker.symbol !== symbol)) return;
   useMarketStore.setState(({ tickers }) => {
     const prev = tickers[symbol];
     return { tickers: { ...tickers, [symbol]: {
       ...prev,
+      statsTime: Number(ticker.closeTime),
       lastPrice: Number.isFinite(prev.lastPrice) ? prev.lastPrice : Number(ticker.lastPrice),
       priceChangePercent: Number(ticker.priceChangePercent),
       high24h: Number(ticker.highPrice),
@@ -110,11 +116,17 @@ async function loadQuote(symbol: SymbolCode, signal: AbortSignal) {
   });
 }
 
+export async function fetchDepth(symbol: SymbolCode, signal: AbortSignal) {
+  const data = await fetchBinancePublicJson<{ T?: number; E?: number; bids: Levels; asks: Levels }>(
+    '/fapi/v1/depth?symbol=' + encodeURIComponent(symbol) + '&limit=10', signal);
+  return { bids: depthLevels(data.bids), asks: depthLevels(data.asks), depthTime: Number(data.T ?? data.E) };
+}
+
 async function loadDepth(symbol: SymbolCode, signal: AbortSignal) {
-  const data = await fetchBinancePublicJson<{ bids: Levels; asks: Levels }>(
-    '/fapi/v1/depth?symbol=' + symbol + '&limit=10', signal);
-  if (signal.aborted || useMarketStore.getState().bids.length) return;
-  useMarketStore.setState({ bids: depth(data.bids), asks: depth(data.asks) });
+  const book = await fetchDepth(symbol, signal);
+  const market = useMarketStore.getState();
+  if (signal.aborted || market.activeSymbol !== symbol || market.bids.length) return;
+  useMarketStore.setState(book);
 }
 
 // Only the ordered stream may enter the engine. Never feed it candle extrema, mark
@@ -123,27 +135,14 @@ function deliver(symbol: string, trades: MarketTrade[]) {
   if (isUsdtContract(symbol)) {
     const { onPriceTick } = usePaperStore.getState();
     for (const trade of trades) onPriceTick(symbol, trade.price, trade.time);
-    const price = trades[trades.length - 1].price;
+    const { price, time } = trades[trades.length - 1];
     useMarketStore.setState(({ tickers, recentTrades, activeSymbol }) => ({
-      tickers: { ...tickers, [symbol]: { ...tickers[symbol], lastPrice: price } },
+      tickers: { ...tickers, [symbol]: { ...tickers[symbol], lastPrice: price, tradeTime: time } },
       recentTrades: symbol !== activeSymbol ? recentTrades
         : [...trades.slice(-24).reverse(), ...recentTrades].slice(0, 24),
     }));
   }
   applyCandleTrades(symbol, trades);
-}
-
-const CURSOR_KEY = 'ai-futures-aggregate-cursors-v1';
-
-function savedCursor(symbol: SymbolCode): TradeCursor | undefined {
-  // Chart history comes from klines. Only pending paper executions need replay on reload.
-  const { positions, openOrders } = usePaperStore.getState();
-  if (![...positions, ...openOrders].some(p => p.symbol === symbol)) return;
-  try {
-    const entry = JSON.parse(sessionStorage.getItem(CURSOR_KEY) ?? '{}')[symbol];
-    if (Number.isSafeInteger(entry?.id) && entry.id > 0 && Number.isSafeInteger(entry.time)
-        && entry.time > 0 && entry.time <= Date.now() + 60000) return entry;
-  } catch { /* Session storage may be disabled. */ }
 }
 
 export function startMarketFeed(): () => void {
@@ -157,36 +156,35 @@ export function startMarketFeed(): () => void {
   const lastTrades = new Map<SymbolCode, number>();
   let snapshot = new AbortController();
   let stopMinute: (() => void) | undefined;
-  const sequences = new Map<string, ReturnType<typeof createTradeSequence>>();
-  const syncing = new Set<string>();
+  const sequences = new Map<string, ReturnType<typeof createLiveSequence>>();
   let extra = new Set<string>();
   let messageId = 0;
 
   function connectionStatus() {
-    const live = market?.readyState === WebSocket.OPEN && !syncing.size;
+    const live = market?.readyState === WebSocket.OPEN;
     useMarketStore.setState({ status: live ? 'binance-live' : 'reconnecting' });
   }
 
+  // Filling a resting limit releases its margin before creating the position.
+  // Keep its sequence alive across those two synchronous ledger updates.
+  let matching = false;
+  let subscriptionsDirty = false;
+  function match(run: () => void) {
+    matching = true;
+    try { run(); }
+    finally {
+      matching = false;
+      if (subscriptionsDirty) {
+        subscriptionsDirty = false;
+        syncSubscriptions();
+      }
+    }
+  }
+
   function subscribe(symbol: string) {
-    const initial = isUsdtContract(symbol) ? savedCursor(symbol) : undefined;
-    const seq = createTradeSequence(symbol, initial,
-      trades => deliver(symbol, trades),
-      state => {
-        if (isUsdtContract(symbol)) {
-          if (state === 'syncing') syncing.add(symbol);
-          else syncing.delete(symbol);
-          connectionStatus();
-        }
-        setTradeSync(symbol, state);
-      });
-    sequences.set(symbol, seq);
+    sequences.set(symbol, createLiveSequence(trade => match(() => deliver(symbol, [trade]))));
   }
   ALL_SYMBOLS.forEach(subscribe);
-
-  function save() {
-    const cursors = Object.fromEntries([...sequences.keys()].map(s => [s, sequences.get(s)?.cursor()]));
-    try { sessionStorage.setItem(CURSOR_KEY, JSON.stringify(cursors)); } catch { /* in-memory only */ }
-  }
 
   function change(symbol: string, method: 'SUBSCRIBE' | 'UNSUBSCRIBE') {
     if (market?.readyState === WebSocket.OPEN) {
@@ -202,12 +200,9 @@ export function startMarketFeed(): () => void {
     ALL_SYMBOLS.forEach(s => next.delete(s));
     for (const s of extra) if (!next.has(s)) {
       change(s, 'UNSUBSCRIBE');
-      sequences.get(s)?.dispose();
       sequences.delete(s);
-      syncing.delete(s);
       lastTrades.delete(s);
       useMarketStore.setState(({ tickers }) => ({ tickers: { ...tickers, [s]: createEmptyTicker(s) } }));
-      setTradeSync(s, 'ready');
     }
     for (const s of next) if (!extra.has(s)) {
       lastTrades.set(s, Date.now());
@@ -224,7 +219,9 @@ export function startMarketFeed(): () => void {
     syncSubscriptions();
   });
   const unpaper = usePaperStore.subscribe((state, prev) => {
-    if (state.positions !== prev.positions || state.openOrders !== prev.openOrders) syncSubscriptions();
+    if (state.positions === prev.positions && state.openOrders === prev.openOrders) return;
+    if (matching) subscriptionsDirty = true;
+    else syncSubscriptions();
   });
   const catalog = new AbortController();
   let catalogRetry: ReturnType<typeof setTimeout>;
@@ -259,11 +256,11 @@ export function startMarketFeed(): () => void {
       const fundingRate = Number(data.r);
       if (!Number.isFinite(markPrice) || markPrice <= 0 || !Number.isFinite(fundingRate)) return;
       useMarketStore.setState(({ tickers }) => ({
-        tickers: { ...tickers, [symbol]: { ...tickers[symbol], markPrice, fundingRate } },
+        tickers: { ...tickers, [symbol]: { ...tickers[symbol], markPrice, fundingRate, markTime: Number(data.E) } },
       }));
     } else if (topic === 'depth10' && symbol === useMarketStore.getState().activeSymbol
         && Array.isArray(data.b) && Array.isArray(data.a)) {
-      useMarketStore.setState({ bids: depth(data.b), asks: depth(data.a) });
+      useMarketStore.setState({ bids: depthLevels(data.b), asks: depthLevels(data.a), depthTime: Number(data.T ?? data.E) });
     }
   }
 
@@ -277,6 +274,7 @@ export function startMarketFeed(): () => void {
     if (disposed) return;
     clearTimeout(marketRetry);
     close(market);
+    connectionStatus();
     setFeedConnected(false);
     const openingExtra = new Set(extra);
     const streams = [
@@ -287,6 +285,7 @@ export function startMarketFeed(): () => void {
     marketActivity = Date.now();
     sequences.forEach((_, s) => lastTrades.set(s, marketActivity));
     ws.onopen = () => {
+      useMarketStore.setState(s => ({ feedVersion: s.feedVersion + 1 }));
       // A symbol picker can change while the initial handshake is in flight.
       for (const s of openingExtra) if (!extra.has(s)) change(s, 'UNSUBSCRIBE');
       for (const s of extra) if (!openingExtra.has(s)) change(s, 'SUBSCRIBE');
@@ -351,11 +350,10 @@ export function startMarketFeed(): () => void {
     if (state.reconnectNonce !== prev.reconnectNonce) recover(true);
   });
   const resume = () => {
-    save();
     if (!document.hidden) { recover(); refreshCandles(); }
   };
   const onOnline = () => recover(true);
-  const watchdog = setInterval(() => { save(); recover(); }, 5000);
+  const watchdog = setInterval(() => recover(), 5000);
   const poll = setInterval(() => {
     if (!document.hidden) {
       refreshCandles();
@@ -363,7 +361,6 @@ export function startMarketFeed(): () => void {
     }
   }, 30_000);
   document.addEventListener('visibilitychange', resume);
-  window.addEventListener('pagehide', save);
   window.addEventListener('pageshow', resume);
   window.addEventListener('focus', resume);
   window.addEventListener('online', onOnline);
@@ -372,13 +369,11 @@ export function startMarketFeed(): () => void {
 
   return () => {
     disposed = true;
-    save();
     clearInterval(watchdog);
     clearInterval(poll);
     clearTimeout(bookRetry);
     clearTimeout(marketRetry);
     document.removeEventListener('visibilitychange', resume);
-    window.removeEventListener('pagehide', save);
     window.removeEventListener('pageshow', resume);
     window.removeEventListener('focus', resume);
     window.removeEventListener('online', onOnline);
@@ -392,7 +387,7 @@ export function startMarketFeed(): () => void {
     snapshot.abort();
     close(book);
     close(market);
-    sequences.forEach(seq => seq.dispose());
     setFeedConnected(false);
+    useMarketStore.setState({ status: 'reconnecting' });
   };
 }

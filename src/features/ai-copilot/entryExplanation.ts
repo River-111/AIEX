@@ -12,8 +12,12 @@ export function entryExplanation(
   language: 'zh' | 'en',
 ) {
   const q = question.toUpperCase();
-  if (!/为什么|为啥|怎么会|原因|依据|理由|逻辑|WHY|RATIONALE/.test(q)
-    || !/开仓|开[多空]|做[多空]|[多空]单|建仓|入场|加仓|开了|OPENED|ENTRY|SHORT|LONG/.test(q)
+  const asksScore = /置信度|资讯打分|冲击分|信号评分|CONFIDENCE/.test(q)
+    && /怎么|如何|为啥|为什么|依据|原因|怎么算|来源|WHY|HOW/.test(q)
+    && /这笔|这单|该笔|持仓|成交|THIS TRADE/.test(q);
+  const asksEntry = /为什么|为啥|怎么会|原因|依据|理由|逻辑|WHY|RATIONALE/.test(q)
+    && /开仓|开[多空]|做[多空]|[多空]单|建仓|入场|加仓|开了|OPENED|ENTRY|SHORT|LONG/.test(q);
+  if ((!asksScore && !asksEntry)
     || /应该|该不该|要不要|能不能|可以|建议|为什么不|为啥不|没有开|不开|不能|平仓原因|如果|假如|所有|全部|对比|比较|SHOULD|WOULD/.test(q)) return;
 
   const en = language === 'en';
@@ -65,15 +69,21 @@ export function entryExplanation(
   const sizing = decision?.sizing;
   const direction = fill.action === 'OPEN_SHORT' ? (en ? 'Short' : '开空') : (en ? 'Long' : '开多');
   const stamp = new Date(fill.timestamp).toLocaleString(en ? 'en-GB' : 'zh-CN', { hour12: false });
+  const trace = decision?.trace;
+  const signal = trace?.trigger;
   const evidence = decision?.directionEvidence?.filter(Boolean) ?? [];
   return [
     `**${fill.symbol} · ${direction} · ${en ? 'Entry record' : '成交记录'}**`,
     `${stamp} · ${fill.size} ${fill.symbol.replace(/USDT$/, '')} @ ${fill.price} USDT${fill.leverage ? ' · ' + fill.leverage + '×' : ''}`,
-    decision && `${decision.planLabel} · ${en ? 'Confidence' : '信号置信度'} ${decision.confidence}%`,
-    evidence.length ? evidence.map(line => '- ' + line).join('\n') : [
+    decision && `${decision.planLabel} · ${en ? 'Confidence' : '信号置信度'} ${decision.confidence}/100`,
+    signal && `${signal.kind} · ${signal.source} · ${signal.title}（${signal.impact}/10）`,
+    asksScore && signal?.details.join('\n'),
+    trace ? `${trace.engine} · ${trace.scoring.join(' ')}` : decision && (en ? 'Score breakdown unavailable.' : '未保存当时的评分明细，无法反推分数。'),
+    evidence.length ? evidence.filter(line => line !== signal?.title).map(line => '- ' + line).join('\n') : [
       fill.note || fill.triggerTitle,
       en ? 'Full entry evidence was not saved.' : '这笔成交未保存完整的开仓依据。',
     ].filter(Boolean).join('\n'),
+    asksScore ? trace?.direction.join('\n') : trace?.automatic?.checks.join('\n'),
     sizing?.method === 'risk' && `${en ? 'Planned risk' : '计划风险预算'} ${sizing.riskBudgetUsd} USDT · ${en ? 'Stop-based leverage cap' : '止损安全杠杆上限'} ${sizing.stopCap}×`,
     [
       fill.stopLoss && `${en ? 'Initial stop' : '初始止损'} ${fill.stopLoss}`,

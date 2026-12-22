@@ -2,7 +2,7 @@ import { PanelHeaderSlot } from '@/shared/ui/panelHeaderSlot';
 import './positions.css';
 import { GlassLayer } from '@/components/liquid-glass/glass-layer';
 import { usePositionSelection } from '@/shared/paper-engine/positionSelection';
-import { useContext, useRef, useState } from 'react';
+import { useContext, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bot, GitBranch, List, User, XCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -17,6 +17,8 @@ import {
   type TradeRecord,
   usePaperStore,
 } from '@/shared/paper-engine/paperStore';
+import { AiEntryDetails } from './AiEntryDetails';
+import { PositionProtection } from './PositionProtection';
 import { TradeHistoryFlow } from './TradeHistoryFlow';
 import { isClosingTrade, TradeHistoryReturns } from './TradeHistoryReturns';
 
@@ -28,18 +30,26 @@ const historyDateTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
 
-function PositionExitPreview({ position, price, stop = false }: { position: Position; price?: number; stop?: boolean }) {
+function PositionExitPreview({ position, price, stop = false, edit }: {
+  position: Position; price?: number; stop?: boolean; edit: () => void;
+}) {
   const hasPrice = price !== undefined && Number.isFinite(price) && price > 0;
   const net = hasPrice ? calcPositionSettlement(position, price).netRealizedPnl : undefined;
   return (
     <div className="pos-exit flex flex-col items-end gap-0.5">
       <span className="pos-exit-name text-muted-foreground">{stop ? '止损' : '止盈'}</span>
-      <span className={!stop || position.breakevenMoved ? 'text-buy' : 'text-sell'}>
-        {hasPrice ? formatPrice(price, position.symbol) : '—'}
-      </span>
-      <span className={cn('text-[10px]', net === undefined || net === 0 ? 'text-muted-foreground' : net > 0 ? 'text-buy' : 'text-sell')}>
-        <span className="pos-estimate text-muted-foreground">预计盈亏 </span>{net === undefined ? '—' : formatSignedUsd(net)}
-      </span>
+      <button type="button" aria-label={position.symbol + (stop ? ' 设置止损' : ' 设置止盈')}
+        onClick={event => { event.stopPropagation(); edit(); }}
+        className={cn('cursor-pointer whitespace-nowrap rounded underline-offset-4 hover:underline',
+          hasPrice ? (!stop || position.breakevenMoved ? 'text-buy' : 'text-sell')
+            : 'border border-border bg-secondary px-1.5 py-0.5 font-medium text-foreground hover:bg-accent')}>
+        {hasPrice ? formatPrice(price, position.symbol) : '去设置'}
+      </button>
+      {net !== undefined && (
+        <span className={cn('text-[10px]', net === 0 ? 'text-muted-foreground' : net > 0 ? 'text-buy' : 'text-sell')}>
+          <span className="pos-estimate text-muted-foreground">预计盈亏 </span>{formatSignedUsd(net)}
+        </span>
+      )}
     </div>
   );
 }
@@ -172,7 +182,7 @@ function BreakevenBadge({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-muted-foreground">真保本止损价</div>
+                      <div className="text-[10px] text-muted-foreground">当前止损价</div>
                       <div className="font-semibold text-buy">
                         {pos.stopLoss !== undefined
                           ? formatPrice(pos.stopLoss, pos.symbol)
@@ -184,7 +194,7 @@ function BreakevenBadge({
                   {/* 底部大白话结论 */}
                   <div className="mt-2.5 rounded-md bg-muted/70 px-2 py-1.5 text-[10px] leading-relaxed text-muted-foreground">
                     剩余 <span className="font-medium text-foreground font-tabular">{pos.size} {baseAsset}</span>{' '}
-                    止损已移至保本价（含 0.12% 手续费/费率缓冲），实际平仓盈亏按触发时的行情结算。
+                    止损已移至保本价或进一步收紧，实际平仓盈亏按触发时的行情结算。
                   </div>
                 </motion.div>
               </div>
@@ -209,8 +219,29 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
   }
 
   const positions = usePaperStore((s) => s.positions);
+  const subAccounts = usePaperStore(s => s.subAccounts);
+  const accountLabel = (id?: string) => id && (
+    <div className="mt-1 max-w-44 truncate text-[11px] font-normal text-muted-foreground">
+      {subAccounts.find(a => a.id === id)?.name ?? '子账户'}
+    </div>
+  );
+  const [editing, setEditing] = useState<{ id: string; focus: 'takeProfit' | 'stopLoss' }>();
+  const target = editing && positions.find(p => p.id === editing.id);
   const openOrders = usePaperStore((s) => s.openOrders);
   const tradeHistory = usePaperStore((s) => s.tradeHistory);
+  const firstEntries = useMemo(() => {
+    const entries = new Map<string, TradeRecord>();
+    // Newest first, so the original entry wins over additions at the same timestamp.
+    for (const rec of tradeHistory) {
+      if (rec.positionId && rec.action.startsWith('OPEN_')) entries.set(rec.positionId, rec);
+    }
+    return entries;
+  }, [tradeHistory]);
+  const [opening, setOpening] = useState<TradeRecord>();
+  function showEntry(fill: TradeRecord) {
+    usePositionSelection.getState().selectEntry(fill.id);
+    setOpening(fill);
+  }
   const visibleTrades = fullPage && historyView === 'table' && !showAllTrades
     ? tradeHistory.filter(isClosingTrade)
     : tradeHistory;
@@ -266,6 +297,9 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
       )}
       {!fullPage && headerSlot && createPortal(viewSwitch, headerSlot)}
 
+      {tab === 'positions' && target && editing && (
+        <PositionProtection key={target.id} position={target} focus={editing.focus} close={() => setEditing(undefined)} />
+      )}
       {/* 内容区：节点画布全幅铺满，表格保留内边距 */}
       <div
         className={cn(
@@ -307,16 +341,15 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                   <AnimatePresence initial={false}>
                     {positions.map((pos) => {
                       const ticker = tickers?.[pos.symbol];
-                      const currentPrice = ticker && Number.isFinite(ticker.lastPrice)
-                        ? ticker.lastPrice
-                        : ticker && Number.isFinite(ticker.markPrice)
-                          ? ticker.markPrice
-                          : pos.entryPrice;
+                      const marketPrice = ticker && ticker.lastPrice > 0 ? ticker.lastPrice : (ticker?.markPrice ?? 0);
+                      const priced = Number.isFinite(marketPrice) && marketPrice > 0;
+                      const currentPrice = priced ? marketPrice : pos.entryPrice;
                       const { unrealizedPnl, roePercent, liqPrice } = calcPositionMetrics(
                         pos,
                         currentPrice
                       );
                       const isProfit = unrealizedPnl >= 0;
+                      const firstFill = firstEntries.get(pos.id);
 
                       return (
                         <motion.tr
@@ -343,7 +376,13 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                               >
                                 {pos.side === 'LONG' ? '多' : '空'} {pos.leverage}x
                               </span>
-                              {pos.source === 'AI_AGENT' ? (
+                              {pos.source === 'AI_AGENT' && firstFill?.timestamp === pos.openedAt ? (
+                                <button type="button" title={pos.aiReason} aria-label="查看 AI 开仓依据"
+                                  onClick={event => { event.stopPropagation(); showEntry(firstFill); }}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-ai/15 px-1.5 py-0.5 text-[10px] text-ai hover:bg-ai/25">
+                                  <Bot className="size-3" /> 开仓依据
+                                </button>
+                              ) : pos.source === 'AI_AGENT' ? (
                                 <span
                                   title={pos.aiReason}
                                   className="inline-flex items-center gap-0.5 rounded bg-ai/20 px-1.5 py-0.5 text-[10px] text-ai"
@@ -356,6 +395,7 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                                 </span>
                               )}
                             </div>
+                            {accountLabel(pos.subAccountId)}
                           </td>
                           <td className="pos-size py-3 px-3 text-right text-foreground whitespace-nowrap">
                             <span className="pos-label text-muted-foreground">持仓量 ({pos.symbol.replace('USDT', '')})</span>
@@ -367,7 +407,7 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                           </td>
                           <td className="pos-last py-3 px-3 text-right text-foreground whitespace-nowrap">
                             <span className="pos-label text-muted-foreground">当前最新价</span>
-                            {formatPrice(currentPrice, pos.symbol)}
+                            {priced ? formatPrice(currentPrice, pos.symbol) : '等待行情'}
                           </td>
                           <td className="pos-liq py-3 px-3 text-right text-warning/90 whitespace-nowrap">
                             <span className="pos-label text-muted-foreground">预估强平价</span>
@@ -380,16 +420,18 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                           <td className="pos-exits py-3 px-4 text-[11px] whitespace-nowrap">
                             <span className="pos-label text-muted-foreground">止盈 / 止损 · 预计盈亏 (USDT)</span>
                             <div className="inline-grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-1.5">
-                              <PositionExitPreview position={pos} price={pos.takeProfit} />
+                              <PositionExitPreview position={pos} price={pos.takeProfit}
+                                edit={() => setEditing({ id: pos.id, focus: 'takeProfit' })} />
                               <span className="pos-slash text-muted-foreground/50">/</span>
-                              <PositionExitPreview position={pos} price={pos.stopLoss} stop />
+                              <PositionExitPreview position={pos} price={pos.stopLoss} stop
+                                edit={() => setEditing({ id: pos.id, focus: 'stopLoss' })} />
                             </div>
                           </td>
                           <td className="pos-breakeven py-3 px-3 text-right whitespace-nowrap">
                             <span className="pos-label text-muted-foreground">保本止损价</span>
                             <div className="flex flex-col items-end gap-1">
                               <span className="font-tabular">
-                                {formatPrice(pos.breakevenMoved && pos.stopLoss !== undefined ? pos.stopLoss : calcBreakevenStop(pos), pos.symbol)}
+                                {formatPrice(calcBreakevenStop(pos), pos.symbol)}
                               </span>
                               {pos.breakevenMoved ? (
                                 <BreakevenBadge
@@ -397,6 +439,7 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                                   partialRecord={tradeHistory.find(
                                     (r) =>
                                       r.positionId === pos.id &&
+                                      r.managementAction !== 'REDUCE' &&
                                       (r.action === 'PARTIAL_CLOSE_LONG' ||
                                         r.action === 'PARTIAL_CLOSE_SHORT')
                                   )}
@@ -428,13 +471,14 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                           <td className="pos-action py-3 pl-3 pr-1 text-right whitespace-nowrap">
                             <button
                               type="button"
+                              disabled={!priced || !!pos.pendingCloseReason}
                               onClick={(event) => {
                                 event.stopPropagation();
                                 closePosition(pos.id, currentPrice, '手动市价平仓');
                               }}
-                              className="cursor-pointer whitespace-nowrap rounded-md border border-sell/45 bg-sell/12 px-2.5 py-1 text-[11px] font-semibold text-sell transition-colors hover:border-sell hover:bg-sell/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sell"
+                              className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap rounded-md border border-sell/45 bg-sell/12 px-2.5 py-1 text-[11px] font-semibold text-sell transition-colors hover:border-sell hover:bg-sell/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sell"
                             >
-                              市价平仓
+                              {pos.pendingCloseReason ? '待行情恢复平仓' : '市价平仓'}
                             </button>
                           </td>
                         </motion.tr>
@@ -480,7 +524,7 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                         >
                           {ord.side === 'LONG' ? '限价开多' : '限价开空'} {ord.leverage}x
                         </span>
-                        <span className="text-foreground">{ord.symbol}</span>
+                        <span className="text-foreground">{ord.symbol}</span>{accountLabel(ord.subAccountId)}
                       </td>
                       <td className="py-2 text-foreground">{formatPrice(ord.price, ord.symbol)}</td>
                       <td className="py-2 text-foreground">{ord.size}</td>
@@ -557,7 +601,7 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                           <td className="py-2 whitespace-nowrap text-muted-foreground">
                             {historyDateTime.format(rec.timestamp)}
                           </td>
-                          <td className="py-2 font-medium text-foreground">{rec.symbol}</td>
+                          <td className="py-2 font-medium text-foreground">{rec.symbol}{accountLabel(rec.subAccountId)}</td>
                           <td className="py-2">
                             <span
                               className={cn(
@@ -567,8 +611,8 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                             >
                               {rec.action === 'OPEN_LONG' && '开多'}
                               {rec.action === 'OPEN_SHORT' && '开空'}
-                              {rec.action === 'PARTIAL_CLOSE_LONG' && '🛡️ 落袋平多(50%)'}
-                              {rec.action === 'PARTIAL_CLOSE_SHORT' && '🛡️ 落袋平空(50%)'}
+                              {rec.action === 'PARTIAL_CLOSE_LONG' && (rec.managementAction === 'REDUCE' ? '转弱减多' : '🛡️ 落袋平多(50%)')}
+                              {rec.action === 'PARTIAL_CLOSE_SHORT' && (rec.managementAction === 'REDUCE' ? '转弱减空' : '🛡️ 落袋平空(50%)')}
                               {rec.action === 'CLOSE_LONG' && '平多'}
                               {rec.action === 'CLOSE_SHORT' && '平空'}
                             </span>
@@ -594,6 +638,10 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
                             )}
                           </td>
                           <td className={cn('py-2 text-muted-foreground', fullPage ? 'max-w-[34rem] break-words' : 'max-w-[240px] truncate')}>
+                            {rec.source === 'AI_AGENT' && rec.action.startsWith('OPEN_') && (
+                              <button type="button" onClick={() => showEntry(rec)}
+                                className="mr-2 cursor-pointer text-ai hover:underline">查看 AI 开仓依据</button>
+                            )}
                             {rec.note ?? '--'}
                           </td>
                         </tr>
@@ -606,6 +654,7 @@ export function PositionsPanel({ view: tab, fullPage = false }: { view: BottomTa
           </>
         )}
       </div>
+      {opening && <AiEntryDetails record={opening} onClose={() => setOpening(undefined)} />}
     </section>
   );
 }

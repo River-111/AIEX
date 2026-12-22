@@ -56,6 +56,29 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: () => '/bitcoin-etf-flows/latest.json',
       },
+      '/proxy-uniswap-blog': {
+        target: 'https://blog.uniswap.org',
+        changeOrigin: true,
+        rewrite: () => '/',
+        configure(proxy) {
+          proxy.on('proxyRes', response => {
+            response.headers['content-type'] = 'text/plain; charset=utf-8';
+            response.headers['x-content-type-options'] = 'nosniff';
+            response.headers['content-security-policy'] = "default-src 'none'; sandbox";
+            delete response.headers['set-cookie'];
+          });
+        },
+      },
+      '/proxy-sui-blog': {
+        target: 'https://www.sui.io',
+        changeOrigin: true,
+        rewrite: () => '/blog/rss.xml',
+      },
+      '/proxy-project-news': {
+        target: 'https://news.google.com',
+        changeOrigin: true,
+        rewrite: (url) => '/rss/search' + new URL(url, 'http://localhost').search,
+      },
       // 真实中文加密快讯 RSS (PANews)
       '/proxy-panews': {
         target: 'https://www.panewslab.com',

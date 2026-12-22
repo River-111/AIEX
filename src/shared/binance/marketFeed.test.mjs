@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { setImmediate, setTimeout as delay } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 
@@ -25,7 +25,7 @@ function loadFeed(browser) {
   return mod.exports;
 }
 
-test('a missing SOL wick reaches the 15m chart and partial TP in trade order exactly once', async t => {
+test('live trades skip gaps across refresh and still trigger protective exits', async t => {
   const sockets = [];
   class Socket {
     static OPEN = 1;
@@ -93,15 +93,16 @@ test('a missing SOL wick reaches the 15m chart and partial TP in trade order exa
   market.trade(tick(100, 55.21));
   useMarketStore.getState().setActiveSymbol('SOLUSDT');
   market.trade(tick(103, 55.02));
-  for (let i = 0; i < 100 && bar?.low !== 54.61; i++) await delay(10);
-  assert.deepEqual(requests, [['SOLUSDT', '101']]);
-  assert.equal(bar.low, 54.61);
+  assert.equal(useMarketStore.getState().status, 'binance-live');
+  assert.deepEqual(requests, []);
+  assert.equal(usePaperStore.getState().positions[0].size, 435.04);
   assert.equal(bar.close, 55.02);
   market.trade(tick(100, 55.21));
   market.trade(tick(101, 54.63));
   await setImmediate();
   assert.equal(sockets.filter(s => s.url.includes('/market/stream')).length, 1);
   assert.equal(useMarketStore.getState().tickers.SOLUSDT.lastPrice, 55.02);
+  market.trade(tick(104, 54.63));
   const { positions, tradeHistory } = usePaperStore.getState();
   assert.deepEqual(tradeHistory.map(r => r.action), ['PARTIAL_CLOSE_SHORT', 'OPEN_SHORT']);
   assert.equal(tradeHistory[0].price, 54.63);
@@ -109,20 +110,18 @@ test('a missing SOL wick reaches the 15m chart and partial TP in trade order exa
   assert.equal(positions[0].size, 217.52);
   assert.equal(positions[0].stopLoss, 55.204);
 
-  // A page refresh resumes each symbol from its own last committed aggregate ID.
-  window.dispatchEvent(new Event('pagehide'));
-  assert.ok(saved.size);
+  saved.set('ai-futures-aggregate-cursors-v1', JSON.stringify({ SOLUSDT: { id: 104, time: now } }));
   stop();
   stop = startMarketFeed();
   await setImmediate();
   const resumed = sockets.findLast(s => s.url.includes('/market/stream'));
   assert.notEqual(resumed, market);
-  resumed.trade(tick(102, 54.61));
-  assert.equal(useMarketStore.getState().tickers.SOLUSDT.lastPrice, 55.02);
   resumed.trade(tick(701, 44001), 'btcusdt');
-  resumed.trade(tick(105, 55.04));
-  for (let i = 0; i < 100 && usePaperStore.getState().positions.length; i++) await delay(10);
-  assert.deepEqual(requests, [['SOLUSDT', '101'], ['SOLUSDT', '104']]);
+  resumed.trade(tick(30000, 55.04));
+  assert.equal(usePaperStore.getState().positions.length, 1);
+  resumed.trade(tick(30001, 55.21));
+  await setImmediate();
+  assert.deepEqual(requests, []);
   assert.equal(useMarketStore.getState().tickers.BTCUSDT.lastPrice, 44001);
   const final = usePaperStore.getState();
   assert.equal(final.positions.length, 0);

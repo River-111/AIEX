@@ -8,7 +8,7 @@ type Frame = { bars: readonly CandleBar[]; event:Event|'loading' };
 const empty:Frame = {bars:[],event:'loading'};
 export const messages = {
   loading:'获取历史行情…', snapshot:'', update:'', unavailable:'行情不可用',
-  syncing:'正在补齐逐笔成交', stale:'行情重连中 · 显示缓存', gap:'历史逐笔成交可能不完整',
+  stale:'行情重连中 · 显示缓存',
 };
 export function useStudioFeed(symbol:string, interval:BinanceChartInterval, active:boolean) {
   const [attempt,retry] = useState(0);

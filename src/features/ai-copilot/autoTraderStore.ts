@@ -6,7 +6,38 @@ import type { SymbolCode } from '@/shared/binance/types';
 
 export type RiskProfile = 'LOW' | 'MEDIUM' | 'HIGH';
 
+// Frozen at evaluation time, including the limits in force for that signal.
+export interface AutoDecision {
+  time: number;
+  symbol: SymbolCode;
+  dynamic: boolean;
+  profile: RiskProfile;
+  engine: '本地策略' | 'DeepSeek';
+  action: '观望' | '限价挂单' | '市价顺势' | '市价追击' | '突破追击' | '避险平仓';
+  market: string;
+  reason: string;
+  trigger?: string;
+  prices?: { entry: number; stop: number; target: number; partial?: number };
+  maxLeverage: number;
+  maxRiskUsd: number;
+  leverage?: number;
+  riskUsd?: number;
+  size?: number;
+  side?: 'LONG' | 'SHORT';
+  stopAtr?: number;
+  targetR?: number;
+  atrPct?: number;
+  rawAtrPct?: number;
+  confidence?: number;
+  scoreNote?: string;
+  weights?: { signal: number; trend: number; book: number };
+}
+
 export interface AutoTraderConfig {
+  /** 在用户授权范围内逐信号调整执行方案，不改写风控设置。 */
+  dynamicManagement: boolean;
+  /** 只授权新提交的自动委托。暂停时保留已有止损。 */
+  managePositions: boolean;
   /** 是否启用 🦅 宏观猎手（快讯 + 重大数据窗口盘面脉冲） */
   enableMacroHunter: boolean;
   /** 是否启用 📈 K 线指标自主巡航（无新闻时定时扫描 当前合约及 BTC/ETH/SOL 15m K线+指标交给 AI 决策） */
@@ -19,7 +50,7 @@ export interface AutoTraderConfig {
   minImpact: number;
   /** AI 综合置信度下限 (%) */
   minConfidence: number;
-  /** 风险偏好：对应引擎中 稳健挂单 / 均衡顺势 / 激进追击 方案 */
+  /** 风险偏好：动态时限制可选方案，固定时直接选择对应方案 */
   riskProfile: RiskProfile;
   /** 以损定仓：单笔交易最大允许亏损额 (USDT)，仓位按 ATR 止损距离自动反推 */
   riskPerTradeUsd: number;
@@ -53,9 +84,12 @@ export interface AutoTraderLog {
   level: AutoTraderLogLevel;
   symbol?: SymbolCode;
   message: string;
+  scoreNote?: string;
 }
 
 export const DEFAULT_AUTO_TRADER_CONFIG: AutoTraderConfig = {
+  dynamicManagement: true,
+  managePositions: false,
   enableMacroHunter: true,
   enableTechScanner: true,
   enableSmartMoney: true,
@@ -83,6 +117,7 @@ interface AutoTraderState {
   running: boolean;
   startedAt: number | null;
   lastTickAt: number | null;
+  lastDecision: AutoDecision | null;
   config: AutoTraderConfig;
   logs: AutoTraderLog[];
   /** 信号去重记录。快讯使用标题与币种组合，旧版整条标题键继续生效。 */
@@ -116,6 +151,7 @@ export const useAutoTraderStore = create<AutoTraderState>()(
       running: false,
       startedAt: null,
       lastTickAt: null,
+      lastDecision: null,
       config: DEFAULT_AUTO_TRADER_CONFIG,
       logs: [],
       processedKeys: {},
@@ -131,7 +167,7 @@ export const useAutoTraderStore = create<AutoTraderState>()(
             return;
           }
         }
-        set({ running: true, startedAt: Date.now(), lastTickAt: null });
+        set({ running: true, startedAt: Date.now(), lastTickAt: null, lastDecision: null });
         get().addLog({ level: 'INFO', message: state.goalMode
           ? `目标交易已启动 · 今日净盈利目标 ${state.goal.profit} U，亏损上限 ${state.goal.loss} U，单笔上限 ${state.goal.perTrade} U`
           : '自动交易已启动，开始监听快讯与盘面信号' });
@@ -170,7 +206,7 @@ export const useAutoTraderStore = create<AutoTraderState>()(
           ].slice(0, MAX_LOGS),
         })),
 
-      clearLogs: () => set({ logs: [] }),
+      clearLogs: () => set({ logs: [], lastDecision: null }),
 
       markProcessed: (key) =>
         set((s) => {

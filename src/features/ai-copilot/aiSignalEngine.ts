@@ -3,13 +3,14 @@ import type { CandleBar, OrderbookLevel, SymbolCode } from '@/shared/binance/typ
 import type { DeepSeekDecision } from '@/shared/llm/deepseekStore';
 import type { NewsItem } from '@/shared/news-feed/newsStore';
 import { TAKER_FEE_RATE } from '@/shared/paper-engine/paperStore';
-import type { AiEntryDecision, OrderSide, OrderType, Position } from '@/shared/paper-engine/paperStore';
+import { modelScore, triggerEvidence } from './entryTrace';
+import type { EntryTrace, AiEntryDecision, OrderSide, OrderType, Position } from '@/shared/paper-engine/paperStore';
 
 export type PlanActionType = 'OPEN_ORDER' | 'CLOSE_POSITION';
 
 export interface AiStrategyPlan {
   id: string;
-  label: string; // 短标签：稳健 / 均衡 / 激进 或 紧急避险 / 锁仓对冲
+  label: string; // 短标签：稳健 / 均衡 / 进取 或 紧急避险 / 锁仓对冲
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
   actionType: PlanActionType;
   targetPositionId?: string;
@@ -29,7 +30,7 @@ export interface AiStrategyPlan {
   summary: string;
   reasons: string[];
   invalidation: string;
-  entryDecision?: AiEntryDecision;
+  entryDecision?: AiEntryDecision & { trace: EntryTrace };
 }
 
 export interface AiStrategySuite {
@@ -70,35 +71,21 @@ export function cappedOrderSize(symbol: SymbolCode, requested: number, entry: nu
   return Number.isFinite(size) && size > 0 ? size : 0;
 }
 
-/**
- * 基于近 14 根实时 1m K 线计算真实 ATR，并换算为适合 15m~1h 事件波段的防插针波动基准（0.65% ~ 2.2%）
- */
-function calcAtrSwingRatio(candles: CandleBar[], lastPrice: number): number {
-  if (!Number.isFinite(lastPrice) || lastPrice <= 0) return 0.0085;
-  const slice = candles.slice(-15);
-  if (slice.length < 4) return 0.0085;
-
-  let trSum = 0;
-  let count = 0;
-  for (let i = 1; i < slice.length; i++) {
-    const cur = slice[i];
-    const prevClose = slice[i - 1].close;
-    const tr = Math.max(
-      cur.high - cur.low,
-      Math.abs(cur.high - prevClose),
-      Math.abs(cur.low - prevClose)
-    );
-    if (Number.isFinite(tr) && tr > 0) {
-      trSum += tr;
-      count += 1;
-    }
+/** Raw ATR14 drives the volatility regime. The wider swing reference sizes stops. */
+export function measureAtr(candles: CandleBar[], lastPrice: number) {
+  if (!(lastPrice > 0) || !Number.isFinite(lastPrice) || candles.length < 15) return null;
+  const bars = candles.slice(-15);
+  let sum = 0;
+  for (let i = 1; i < bars.length; i++) {
+    const { high, low } = bars[i];
+    const prev = bars[i - 1].close;
+    if (!(low > 0 && high >= low && prev > 0)) return null;
+    sum += Math.max(high - low, Math.abs(high - prev), Math.abs(low - prev));
   }
-  if (count === 0) return 0.0085;
-
-  const atr1m = trSum / count;
-  // 1m ATR 放大约 4.2 倍近似 15m~20m 噪音波幅，限制在 [0.65%, 2.2%] 防止过窄被扫或过宽失真
-  const swingRatio = (atr1m / lastPrice) * 4.2;
-  return Math.min(0.022, Math.max(0.0065, swingRatio));
+  const rawAtrPct = sum / 14 / lastPrice * 100;
+  if (!Number.isFinite(rawAtrPct) || rawAtrPct <= 0) return null;
+  const atrSwingPct = Math.min(2.2, Math.max(0.65, rawAtrPct * 4.2));
+  return { rawAtrPct, atrSwingPct };
 }
 
 /**
@@ -116,6 +103,8 @@ function sizeByRisk(params: {
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
   confidence: number;
   aiSuggestedLeverage?: number;
+  leverageCap?: number;
+  maxNotionalUsd?: number;
 }) {
   const {
     symbol,
@@ -152,11 +141,12 @@ function sizeByRisk(params: {
     };
   const tier = tierConfig[riskLevel];
   const rawTierLev = Math.max(tier.floor, Math.round(baseLev * tier.mult));
-  const leverage = Math.max(2, Math.min(maxLeverage, safeLevByStop, tier.cap, rawTierLev));
+  const tierCap = Math.min(tier.cap, params.leverageCap ?? Infinity);
+  const leverage = Math.floor(Math.min(maxLeverage, safeLevByStop, tierCap, rawTierLev));
 
   const rawSize = stopDist > 0 ? riskUsd / stopRiskPerUnit(entryPrice, stopLoss) : 0;
   // 同时受可用保证金 30% 单笔上限保护，避免小余额账户超额
-  const maxNotional = Math.max(0, availableBalance * 0.3 * leverage);
+  const maxNotional = Math.min(params.maxNotionalUsd ?? Infinity, Math.max(0, availableBalance * 0.3 * leverage));
   const cappedSize = entryPrice > 0 ? Math.min(rawSize, maxNotional / entryPrice) : rawSize;
   const size = cappedOrderSize(symbol, cappedSize, entryPrice, stopLoss, riskUsd);
   const actualRiskUsd = +(size * stopRiskPerUnit(entryPrice, stopLoss)).toFixed(1);
@@ -165,14 +155,36 @@ function sizeByRisk(params: {
     method: 'risk',
     riskBudgetUsd: riskUsd,
     marginCapped: cappedSize < rawSize,
+    unitRisk: stopRiskPerUnit(entryPrice, stopLoss),
+    notionalCap: maxNotional,
+    accountCapped: maxNotional === params.maxNotionalUsd,
     baseLeverage: baseLev,
     baseFromModel: aiSuggestedLeverage !== undefined,
     tierLeverage: rawTierLev,
-    tierCap: tier.cap,
+    tierCap,
     stopCap: safeLevByStop,
     userCap: maxLeverage,
   };
   return { size, leverage, actualRiskUsd, explanation };
+}
+
+/** Reprice protection and quantity together, using the actual limit or best bid/ask. */
+export function priceEntry(params: Omit<Parameters<typeof sizeByRisk>[0], 'stopLoss'> & {
+  side: OrderSide;
+  atrSwingPct: number;
+  stopAtrMultiple: number;
+  targetR: number;
+  enablePartialTp: boolean;
+}) {
+  const { symbol, entryPrice, side, atrSwingPct, stopAtrMultiple, targetR, enablePartialTp } = params;
+  const decimals = priceDigits(symbol, entryPrice);
+  const distance = entryPrice * atrSwingPct / 100 * stopAtrMultiple;
+  const offset = (multiple: number) => +(entryPrice + (side === 'LONG' ? 1 : -1) * distance * multiple).toFixed(decimals);
+  const stopLoss = offset(-1);
+  const sizing = sizeByRisk({ ...params, stopLoss });
+  return {
+    stopLoss, takeProfit: offset(targetR), partialTpPrice: enablePartialTp ? offset(1) : undefined, sizing,
+  };
 }
 
 /**
@@ -192,13 +204,14 @@ export function generateStrategySuite(params: {
   maxLeverage?: number;
   /** 可用余额，用于保证金安全上限核算，默认 100000 */
   availableBalance?: number;
+  maxNotionalUsd?: number;
   /** 是否挂载第一阶段分批落袋 50% + 保本止损，默认 true */
   enablePartialTp?: boolean;
   /** 触发反向持仓危机救援的最低冲击度，默认 8.8（避免普通反向消息打断持仓） */
   rescueMinImpact?: number;
   /** 可选：来自 DeepSeek 大模型的真实语义研判结果（传入后覆盖方向、置信度与推理理由） */
   llmDecision?: DeepSeekDecision | null;
-}): AiStrategySuite {
+}): AiStrategySuite | null {
   const {
     symbol,
     lastPrice,
@@ -221,20 +234,20 @@ export function generateStrategySuite(params: {
   // 1. 计算盘面微观动量、10 档盘口买卖压与实时 ATR 波段噪音基准
   const recent = candles.slice(-20);
   const shortSlice = recent.slice(-5);
-  const avg20 =
-    recent.length > 0 ? recent.reduce((s, c) => s + c.close, 0) / recent.length : lastPrice;
-  const avg5 =
-    shortSlice.length > 0
-      ? shortSlice.reduce((s, c) => s + c.close, 0) / shortSlice.length
-      : lastPrice;
+  if (recent.length < 20 || !bids.length || !asks.length) return null;
+  const avg20 = recent.reduce((s, c) => s + c.close, 0) / recent.length;
+  const avg5 = shortSlice.reduce((s, c) => s + c.close, 0) / shortSlice.length;
 
-  const bidVol = bids.reduce((s, b) => s + b.qty, 0);
-  const askVol = asks.reduce((s, a) => s + a.qty, 0);
-  const imbalance = bidVol + askVol > 0 ? (bidVol - askVol) / (bidVol + askVol) : 0;
-  const imbalancePct = Math.round((bidVol / Math.max(bidVol + askVol, 0.0001)) * 100);
+  const bidVol = bids.slice(0, 10).reduce((s, b) => s + b.qty, 0);
+  const askVol = asks.slice(0, 10).reduce((s, a) => s + a.qty, 0);
+  if (!(bidVol > 0 && askVol > 0 && Number.isFinite(bidVol + askVol + avg5 + avg20))) return null;
+  const imbalance = (bidVol - askVol) / (bidVol + askVol);
+  const imbalancePct = Math.round(bidVol / (bidVol + askVol) * 100);
   const techMomentum = avg20 > 0 ? ((avg5 - avg20) / avg20) * 1000 : 0;
 
-  const atrSwingRatio = calcAtrSwingRatio(candles, lastPrice);
+  const atr = measureAtr(candles, lastPrice);
+  if (!atr) return null;
+  const atrSwingRatio = atr.atrSwingPct / 100;
   const atrSwingPct = +(atrSwingRatio * 100).toFixed(2);
 
   // 2. 融入左侧情报情绪权重
@@ -252,20 +265,44 @@ export function generateStrategySuite(params: {
       : ruleSide;
 
   const baseConf = activeNews && activeNews.impactScore >= 8 ? 82 : 70;
+  const strength = Math.min(12, Math.abs(composite) * 3.5);
   const ruleConfidence = Math.max(
     66,
-    Math.min(95, Math.round(baseConf + Math.min(12, Math.abs(composite) * 3.5)))
+    Math.min(95, Math.round(baseConf + strength))
   );
   const confidence = llmDecision ? llmDecision.confidence : ruleConfidence;
   const poweredBy: 'DEEPSEEK' | 'RULE_ENGINE' = llmDecision ? 'DEEPSEEK' : 'RULE_ENGINE';
   const llmHoldAdvice = llmDecision?.action === 'HOLD' ? llmDecision.headline : undefined;
 
-  const directionEvidence = llmDecision?.action === 'LONG' || llmDecision?.action === 'SHORT'
-    ? [llmDecision.headline, ...llmDecision.reasons.slice(0, 2)]
+  const modelSide = llmDecision?.action === 'LONG' || llmDecision?.action === 'SHORT';
+  const directionEvidence = modelSide
+    ? [llmDecision.headline, ...llmDecision.reasons.slice(0, 3)]
     : [
         ...(activeNews ? [activeNews.titleZh ?? activeNews.title] : []),
-        `规则方向评分 ${composite.toFixed(2)}（短线动量 ${techMomentum.toFixed(2)}、盘口贡献 ${(imbalance * 1.6).toFixed(2)}、情报贡献 ${newsBias.toFixed(2)}）。评分为负判为空头，非负判为多头。`,
+        `方向分 ${composite.toFixed(4)}，${composite >= 0 ? '非负，判为做多' : '低于 0，判为做空'}。动量 ${techMomentum.toFixed(3)}、盘口 ${(imbalance * 1.6).toFixed(3)}、信号 ${newsBias}。`,
       ];
+  const trace: EntryTrace = {
+    engine: llmDecision?.model ?? '本地规则',
+    evaluatedAt: llmDecision?.createdAt ?? Date.now(),
+    trigger: activeNews ? triggerEvidence(activeNews) : undefined,
+    direction: [
+      ...(llmDecision?.marketEvidence ?? []),
+      ...(llmDecision && !modelSide ? ['模型建议观望或平仓，备选方向由本地规则计算。'] : []),
+      ...(!modelSide ? [
+        `动量 = (5 根均价 ${avg5} − 20 根均价 ${avg20}) ÷ ${avg20} × 1000 ≈ ${techMomentum.toFixed(4)}（1 分钟 K 线）。`,
+        `盘口 = (买量 ${+bidVol.toPrecision(10)} − 卖量 ${+askVol.toPrecision(10)}) ÷ 双边总量 × 1.6 ≈ ${(imbalance * 1.6).toFixed(4)}，取前十档。`,
+        `信号 = ${newsBias}。冲击分 ≥ 8 取 3.5，否则取 1.4。偏多加分，偏空减分，中性或无信号记 0。`,
+      ] : []),
+    ],
+    scoring: llmDecision ? [
+      modelScore(llmDecision),
+      ...(llmDecision.confidenceReason && llmDecision.rawConfidence !== null ? ['模型评分说明 · ' + llmDecision.confidenceReason] : []),
+    ] : [
+      `基础分 ${baseConf}（冲击分 ≥ 8 取 82，否则取 70）。`,
+      `强度加分 = 方向分绝对值 × 3.5，最多加 12 分。本次加 ${+strength.toFixed(4)} 分。`,
+      `将 ${baseConf} + ${+strength.toFixed(4)} 取整并限制在 66–95 分，得到 ${ruleConfidence} 分。计算使用未舍入值。`,
+    ],
+  };
 
   // 3. 持仓定力保护：仅当反向快讯冲击度 >= rescueMinImpact (默认 8.8) 或 DeepSeek 明确要求平仓时才触发危机救援
   const oppositePos =
@@ -298,6 +335,7 @@ export function generateStrategySuite(params: {
       riskUsd: riskPerTradeUsd,
       maxLeverage,
       availableBalance,
+      maxNotionalUsd: params.maxNotionalUsd,
       riskLevel: 'HIGH',
       confidence,
       aiSuggestedLeverage: llmDecision?.suggestedLeverage,
@@ -312,7 +350,7 @@ export function generateStrategySuite(params: {
         : []),
       ...directionEvidence,
     ];
-    const rescueRisk = { confidence, directionEvidence: rescueEvidence, plannedEntry: lastPrice, atrSwingPct, stopAtrMultiple: 1.25, targetR: 2.1 };
+    const rescueRisk = { trace, confidence, directionEvidence: rescueEvidence, plannedEntry: lastPrice, atrSwingPct, stopAtrMultiple: 1.25, targetR: 2.1 };
 
     return {
       id: `suite-${Date.now()}`,
@@ -437,18 +475,18 @@ export function generateStrategySuite(params: {
     desc: string;
   }): AiStrategyPlan => {
     const slRatio = atrSwingRatio * opts.slAtrMult;
-    const slDist = opts.entry * slRatio;
-    const stopLoss = round(opts.entry - dir * slDist);
-    const partialTpPrice = enablePartialTp ? round(opts.entry + dir * slDist * 1.0) : undefined;
-    const takeProfit = round(opts.entry + dir * slDist * opts.tpRR);
-
-    const sizing = sizeByRisk({
+    const { stopLoss, takeProfit, partialTpPrice, sizing } = priceEntry({
       symbol,
       entryPrice: opts.entry,
-      stopLoss,
+      side: dominantSide,
+      atrSwingPct: atrSwingRatio * 100,
+      stopAtrMultiple: opts.slAtrMult,
+      targetR: opts.tpRR,
+      enablePartialTp,
       riskUsd: opts.riskLevel === 'LOW' ? riskPerTradeUsd * 0.75 : riskPerTradeUsd,
       maxLeverage,
       availableBalance,
+      maxNotionalUsd: params.maxNotionalUsd,
       riskLevel: opts.riskLevel,
       confidence,
       aiSuggestedLeverage: llmDecision?.suggestedLeverage,
@@ -497,6 +535,7 @@ export function generateStrategySuite(params: {
           ],
       invalidation,
       entryDecision: {
+        trace,
         planLabel: opts.label,
         directionEvidence,
         confidence,
@@ -553,7 +592,7 @@ export function generateStrategySuite(params: {
       }),
       buildPlan({
         id: 'plan-aggressive',
-        label: '⚡ 激进追击',
+        label: '⚡ 进取追击',
         riskLevel: 'HIGH',
         orderType: 'MARKET',
         entry: lastPrice,

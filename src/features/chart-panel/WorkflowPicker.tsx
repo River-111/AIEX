@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BookmarkPlus, Database, Sparkles, Trash2, X } from 'lucide-react';
-import { cn } from '@/shared/lib/cn';
 import type { ChartInterval } from './ChartPanel';
 import { group, intelligenceDeskLayout, labels, panes, stackedIntelligenceDeskLayout, type DeskLayout } from './deskLayout';
 import { isStudy, normalize, presets, studies, type Study } from './studyCatalog';
@@ -201,23 +200,16 @@ function buildWorkflowPayload(spec: BuiltinWorkflowSpec): Workflow | undefined {
 
 function WorkflowCard({
   spec,
-  featured = false,
   onSelect,
 }: {
   spec: BuiltinWorkflowSpec;
-  featured?: boolean;
   onSelect: () => void;
 }) {
   return (
     <button
       type="button"
       onClick={onSelect}
-      className={cn(
-        'group relative flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-ai',
-        featured
-          ? 'border-ai/30 bg-card hover:border-ai/75 hover:bg-ai/[0.05]'
-          : 'border-border bg-card hover:border-ai/60 hover:bg-secondary/40',
-      )}
+      className="group relative flex min-w-0 cursor-pointer flex-col rounded-xl border border-border bg-secondary p-3 text-left transition-colors hover:border-ring hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
     >
       <WorkflowThumbnail visual={spec.visual} />
 
@@ -225,7 +217,7 @@ function WorkflowCard({
         <span className="truncate text-[13.5px] font-semibold tracking-tight text-foreground">
           {spec.title}
         </span>
-        <ArrowUpRight className="size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-ai" />
+        <ArrowUpRight className="size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
       </div>
 
       <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
@@ -236,12 +228,7 @@ function WorkflowCard({
         {spec.chips.map((chip) => (
           <span
             key={chip}
-            className={cn(
-              'rounded-md border px-1.5 py-[1px] text-[10px] font-medium',
-              featured
-                ? 'border-ai/20 bg-ai/[0.08] text-foreground/90'
-                : 'border-border/70 bg-muted/60 text-muted-foreground',
-            )}
+            className="rounded-md border border-border/80 bg-muted/60 px-1.5 py-px text-[10px] font-medium text-muted-foreground"
           >
             {chip}
           </span>
@@ -331,7 +318,7 @@ export function WorkflowPicker({
               {items.map((item) => (
                 <div
                   key={item.title}
-                  className="group relative rounded-xl border border-border bg-card transition-colors hover:border-ai/70"
+                  className="group relative rounded-xl border border-border bg-secondary transition-colors hover:border-ring"
                 >
                   <button
                     type="button"
@@ -375,50 +362,14 @@ export function WorkflowPicker({
         {/* 2. 原创旗舰：原生 K 线二次开发猎杀图层 + 专属诊断/狙击双舱 */}
         <section className="mb-5">
           <div className="mb-2.5 flex items-center gap-1.5">
-            <Sparkles className="size-3.5 text-ai" />
+            <Sparkles className="size-3.5 text-muted-foreground" />
             <h3 className="text-xs font-semibold tracking-wide text-foreground">AI 工作流</h3>
-            <span className="rounded-full bg-ai/15 px-2 py-[1px] text-[10px] font-medium text-ai">
-              策略 · 风控 · 反转雷达
-            </span>
           </div>
-          {AI_ORIGINAL_WORKFLOWS.map((spec) => (
-            <button
-              key={spec.id}
-              type="button"
-              onClick={() => launchSpec(spec)}
-              className="group flex w-full cursor-pointer flex-col gap-3 rounded-xl border border-ai/35 bg-card p-3.5 text-left transition-colors hover:border-ai/80 hover:bg-ai/[0.05] sm:flex-row sm:items-center focus-visible:outline-2 focus-visible:outline-ai"
-            >
-              <div className="w-full shrink-0 sm:w-[250px]">
-                <WorkflowThumbnail visual={spec.visual} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[14.5px] font-semibold tracking-tight text-foreground">
-                      {spec.title}
-                    </span>
-                    <span className="rounded-md bg-ai/15 px-1.5 py-0.5 text-[10px] font-medium text-ai">
-                      {spec.tag}
-                    </span>
-                  </div>
-                  <ArrowUpRight className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-ai" />
-                </div>
-                <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
-                  {spec.thesis}
-                </p>
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {spec.chips.map((chip) => (
-                    <span
-                      key={chip}
-                      className="rounded-md border border-ai/25 bg-ai/[0.08] px-2 py-0.5 text-[10.5px] font-medium text-foreground/90"
-                    >
-                      {chip}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </button>
-          ))}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {AI_ORIGINAL_WORKFLOWS.map((spec) => (
+              <WorkflowCard key={spec.id} spec={spec} onSelect={() => launchSpec(spec)} />
+            ))}
+          </div>
         </section>
 
         {/* 系统工作流与全域数据专席 */}
@@ -441,7 +392,7 @@ export function WorkflowPicker({
               {Object.entries(saved).map(([title, ids]) => (
                 <div
                   key={title}
-                  className="relative rounded-xl border border-border bg-card transition-colors hover:border-ai/60"
+                  className="relative rounded-xl border border-border bg-secondary transition-colors hover:border-ring"
                 >
                   <button
                     type="button"
@@ -483,12 +434,12 @@ export function WorkflowPicker({
               value={draft}
               onChange={(e) => rename(e.target.value)}
               placeholder="将当前图表指标组合保存为快捷模板…"
-              className="min-w-0 flex-1 rounded-lg border border-input/80 bg-background/80 px-3 py-2 text-foreground outline-none focus:border-ai"
+              className="min-w-0 flex-1 rounded-lg border border-input/80 bg-background/80 px-3 py-2 text-foreground outline-none focus:border-ring"
             />
             <button
               type="submit"
               disabled={!name || builtinNames.has(name)}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg bg-ai/15 px-3 py-2 font-medium text-ai transition-colors hover:bg-ai/25 disabled:opacity-45"
+              className="flex shrink-0 items-center gap-1.5 rounded-lg bg-secondary px-3 py-2 font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-45"
             >
               <BookmarkPlus size={15} />
               {Object.hasOwn(saved, name) ? '覆盖指标模板' : '保存指标模板'}

@@ -63,7 +63,7 @@ function AiSqueezeThumb() {
     { x: 80, o: 26, c: 19, h: 15, l: 28, up: true },
   ];
   return (
-    <CockpitShell badge="15m · AI 资金引力云" accent="ai">
+    <CockpitShell badge="15m · AI 资金引力云">
       <div className="grid h-full grid-cols-[1.45fr_1fr] gap-px bg-border/60">
         {/* 左舱：双极 2D AI 资金引力云 + 引力中枢脊线 + 插针反转 K 线 */}
         <div className="relative bg-background p-1.5">
@@ -554,24 +554,50 @@ export const WorkflowThumbnail = memo(function WorkflowThumbnail({
 }) {
   switch (visual) {
     case 'studio':
-    case 'risk': {
-      const studio = visual === 'studio';
       return (
-        <CockpitShell accent="ai" badge={studio ? 'PAPER' : 'RISK'}>
-          <div className="p-3 text-[10px] font-semibold text-foreground">
-            {studio ? '策略画布' : '账户风控'}
-            <div className="mt-3 flex gap-1.5">
-              {(studio ? ['信号', '仓位', '止损', '执行'] : ['单笔限额', '杠杆上限', '日亏熔断']).map((item, i) => (
-                <div key={item} className="flex-1 rounded border border-ai/30 bg-ai/10 p-1.5 text-center text-ai">
-                  {item}
-                  <div className="mt-1.5 h-1 rounded bg-muted"><div className="h-full rounded bg-ai" style={{ width: studio ? '100%' : (i + 1) * 22 + '%' }} /></div>
+        <CockpitShell>
+          <div className="grid h-full grid-cols-[1fr_35%] text-[8px] text-muted-foreground">
+            <div className="flex flex-col items-center justify-center">
+              {['行情数据', '交易信号', '下单执行'].map((step, index) => (
+                <div key={step} className="flex w-full flex-col items-center">
+                  {index > 0 && <div className="h-2 w-px bg-muted-foreground/60" />}
+                  <div className={cn('flex w-4/5 items-center gap-1.5 rounded border bg-card px-2 py-1',
+                    index === 1 ? 'border-foreground/50 text-foreground' : 'border-border')}>
+                    <span className={cn('size-1.5 rounded-full', index === 1 ? 'bg-buy' : 'bg-muted-foreground')} />
+                    {step}
+                  </div>
                 </div>
               ))}
+            </div>
+            <div className="border-l border-border bg-card p-2">
+              <div className="font-semibold text-foreground">交易信号</div>
+              {['EMA 12', 'EMA 26'].map(label => <div key={label} className="mt-2 rounded bg-secondary px-1.5 py-1">{label}</div>)}
             </div>
           </div>
         </CockpitShell>
       );
-    }
+    case 'risk':
+      return (
+        <CockpitShell>
+          <div className="grid h-full grid-cols-[1fr_40%] gap-2 p-2 text-[8px] text-muted-foreground">
+            <div className="rounded border border-border bg-card p-2">
+              <div className="text-foreground">账户权益</div>
+              <div className="mb-3 mt-1.5 h-1.5 w-2/3 rounded bg-foreground/60" />
+              {['主账户', 'AI 交易账户'].map(label =>
+                <div key={label} className="mt-1 flex items-center justify-between gap-1">{label}<span className="h-1 w-1/3 rounded bg-muted-foreground/40" /></div>)}
+            </div>
+            <div className="space-y-1.5 rounded border border-border bg-card p-2">
+              <div className="text-foreground">风控限额</div>
+              {['单笔', '杠杆', '日亏'].map((label, index) =>
+                <div key={label} className="flex items-center gap-1.5">{label}
+                  <div className="h-1 flex-1 rounded bg-secondary">
+                    <div className="h-full rounded bg-muted-foreground" style={{ width: [60, 40, 75][index] + '%' }} />
+                  </div>
+                </div>)}
+            </div>
+          </div>
+        </CockpitShell>
+      );
     case 'ai-squeeze':
       return <AiSqueezeThumb />;
     case 'ai-whale-autopilot':

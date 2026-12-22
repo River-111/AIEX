@@ -386,7 +386,8 @@ export function ChartWorkspace({
     <LayoutMenuRoot store={menuStore}>
       <header className="flex min-h-[48px] min-w-0 items-center gap-1 px-2 text-xs">
         <span className="flex shrink-0 items-center px-1.5">
-          <ToobitMark variant="wordmark" className="h-[26px] w-[109px]" />
+          <ToobitMark className="size-6 sm:hidden" />
+          <ToobitMark variant="wordmark" className="hidden h-[26px] w-[109px] sm:block" />
         </span>
         <span className="mx-1 h-5 w-px shrink-0 bg-border" />
         <div className="flex min-w-0 items-center self-stretch gap-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none]">
@@ -495,7 +496,7 @@ export function ChartWorkspace({
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {account && (
-            <div className="max-w-[min(42vw,calc(100vw-270px))] overflow-x-auto [scrollbar-width:none]">
+            <div className="max-w-[55vw] sm:max-w-[min(48vw,calc(100vw-270px))] overflow-x-auto [scrollbar-width:none]">
               {account}
             </div>
           )}

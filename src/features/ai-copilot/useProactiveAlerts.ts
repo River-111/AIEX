@@ -1,3 +1,4 @@
+import { useDepthAlerts } from '@/shared/layout/depthAlerts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { formatPrice } from '@/shared/lib/cn';
@@ -291,6 +292,19 @@ export function useProactiveAlerts(enabled: boolean, pausedByDialog: boolean) {
             return;
           }
         }
+      }
+
+      const change = useDepthAlerts.getState()[symbol];
+      if (change && Math.abs(now-change.time)<15000) {
+        const side = change.side==='buy' ? '买盘' : '卖盘';
+        const detail = `${change.price} 挂量 ${change.before} → ${change.after} ${coin}`;
+        const evidence = change.matched ? `同期同价对手成交采样 ${change.matched} ${coin}` : '未采到同价对手成交';
+        if (pushIfAllowed({
+          id: `depth-${symbol}-${change.time}`, category:'orderbook', badge:'大单异动',
+          symbol:coin, level:'watch', direction:change.side==='buy'?'bid':'ask',
+          headline:`${coin} ${side}${change.kind}`, detail, createdAt:change.time,
+          actions:[{label:'解读异动',prompt:`${symbol} 在 ${new Date(change.time).toISOString()} 的盘口快照显示${side}${change.kind}，${detail}，${evidence}。请结合当前主图解释可能原因和采样局限，不能断言单笔撤单或交易意图。`}]
+        },now)) return;
       }
 
       // 4. 盘口深度墙剧烈失衡

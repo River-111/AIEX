@@ -2,7 +2,8 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import type { SymbolCode } from '@/shared/binance/types';
-import { usePaperStore } from '@/shared/paper-engine/paperStore';
+import { connectAccountPolicy, dailyNet } from '../paper-engine/accountRisk';
+import { TAKER_FEE_RATE, transferLabel, usePaperStore, type SubTransfer } from '@/shared/paper-engine/paperStore';
 import {
   compilePromptIntoStrategy,
   createStrategyFromTemplate,
@@ -37,10 +38,7 @@ function createInitialStrategies(): AiStrategy[] {
   s1.id = 'strat-btc-trend-default';
   s1.codeCheckStatus = 'PASSED';
   s1.codeCheckLogs = [
-    '[OK] Python AST 语法与接口签名校验通过',
-    '[OK] 权限边界校验通过：无提现/外部划转调用',
-    '[OK] 止损与单日熔断护栏配置完整',
-    '[OK] 沙盒模拟执行 12 根 K 线无异常（仅功能验证，不构成盈利保证）',
+    '[NOTE] 示例模板。审批与成交时会按当前账户风控重新校验。',
   ];
   s1.needsReapproval = false;
 
@@ -50,57 +48,10 @@ function createInitialStrategies(): AiStrategy[] {
   return [s1, s2];
 }
 
-const INITIAL_SUB_ACCOUNTS: AiSubAccount[] = [
-  {
-    id: 'sub-ai-01',
-    name: 'AI 策略子账户 #01 · BTC 趋势专属',
-    balanceUsd: 12_000,
-    allocatedUsd: 2_000,
-    realizedPnlUsd: 486.2,
-    allowSpot: true,
-    allowFutures: true,
-    allowWithdraw: false,
-    boundStrategyId: 'strat-btc-trend-default',
-    createdAt: Date.now() - 86_400_000 * 3,
-  },
-  {
-    id: 'sub-ai-02',
-    name: 'AI 策略子账户 #02 · ETH 震荡备用',
-    balanceUsd: 5_000,
-    allocatedUsd: 0,
-    realizedPnlUsd: 0,
-    allowSpot: true,
-    allowFutures: false,
-    allowWithdraw: false,
-    createdAt: Date.now() - 86_400_000,
-  },
-];
-
-const INITIAL_DEPLOYMENTS: StrategyDeployment[] = [
-  {
-    id: 'dep-paper-default',
-    strategyId: 'strat-btc-trend-default',
-    strategyName: 'BTC 趋势突破 · 顺势追踪策略',
-    strategyVersion: 'v1.0',
-    symbol: 'BTCUSDT',
-    marketType: 'USDS_M_FUTURES',
-    mode: 'PAPER',
-    status: 'PAUSED',
-    subAccountId: 'sub-ai-01',
-    budgetUsd: 2000,
-    maxLeverage: 10,
-    stopLossPct: 2.0,
-    maxDailyLossUsd: 600,
-    pnlUsd: 342.8,
-    tradesCount: 7,
-    approvedAt: Date.now() - 86_400_000 * 2,
-    updatedAt: Date.now() - 3_600_000,
-  },
-];
-
 const INITIAL_PERMISSIONS: AiPermissions = {
   allowMarketAnalysis: true,
   allowSpotTrading: true,
+  allowStockTrading: true,
   allowFuturesTrading: true,
   futuresConfirmed: true,
   allowAutoRebalance: false,
@@ -116,24 +67,9 @@ const INITIAL_GUARDRAILS: AiRiskGuardrails = {
   symbolWhitelist: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
 };
 
-const INITIAL_LOGS: AiAuditLog[] = [
-  {
-    id: 'log-init-1',
-    timestamp: Date.now() - 86_400_000 * 2,
-    category: 'DEPLOY',
-    severity: 'INFO',
-    summary: '批准模拟盘部署：BTC 趋势突破 · 顺势追踪策略 (v1.0)',
-    detail: '绑定子账户 #01，预算 2,000 USDT，最大杠杆 10x，硬止损 2.0%',
-  },
-  {
-    id: 'log-init-2',
-    timestamp: Date.now() - 86_400_000 * 3,
-    category: 'TRANSFER',
-    severity: 'INFO',
-    summary: '主账户手动划转 12,000 USDT → AI 策略子账户 #01',
-    detail: '物理隔离生效，AI 提现权限永久锁定为关闭',
-  },
-];
+function audit(category: AiAuditLog['category'], summary: string, detail?: string, severity: AiAuditLog['severity'] = 'INFO'): AiAuditLog {
+  return { id: crypto.randomUUID?.() ?? 'audit-' + Date.now() + '-' + Math.random(), timestamp: Date.now(), category, summary, detail, severity };
+}
 
 interface AiProState {
   strategies: AiStrategy[];
@@ -141,8 +77,7 @@ interface AiProState {
   selectedNodeId: string;
   chatMessages: StrategyChatMessage[];
   deployments: StrategyDeployment[];
-  mainAccountBalance: number;
-  subAccounts: AiSubAccount[];
+  setSubFutures: (id: string, enabled: boolean) => void;
   permissions: AiPermissions;
   guardrails: AiRiskGuardrails;
   killSwitchActive: boolean;
@@ -180,11 +115,11 @@ interface AiProState {
   resumeDeployment: (deploymentId: string) => void;
   deactivateDeployment: (deploymentId: string) => void;
   recordDeploymentTradeOpen: (deploymentId: string, summary: string) => void;
-  recordDeploymentRealizedPnl: (deploymentId: string, realizedPnl: number, summary: string) => void;
+  recordDeploymentRealizedPnl: (deploymentId: string, realizedPnl: number, summary: string, filledAt: number) => void;
 
   createSubAccount: (name: string, allowFutures: boolean) => { ok: boolean; error?: string; id?: string };
   transferFunds: (
-    direction: 'MAIN_TO_SUB' | 'SUB_TO_MAIN',
+    direction: SubTransfer,
     subAccountId: string,
     amountUsd: number
   ) => { ok: boolean; error?: string };
@@ -213,13 +148,11 @@ export const useAiProStore = create<AiProState>()(
           timestamp: Date.now() - 600_000,
         },
       ],
-      deployments: INITIAL_DEPLOYMENTS,
-      mainAccountBalance: 83_000,
-      subAccounts: INITIAL_SUB_ACCOUNTS,
+      deployments: [],
       permissions: INITIAL_PERMISSIONS,
       guardrails: INITIAL_GUARDRAILS,
       killSwitchActive: false,
-      auditLogs: INITIAL_LOGS,
+      auditLogs: [],
 
       setActiveStrategy: (id) => set({ activeStrategyId: id, selectedNodeId: 'node-signal' }),
       setSelectedNode: (nodeId) => set({ selectedNodeId: nodeId }),
@@ -234,7 +167,7 @@ export const useAiProStore = create<AiProState>()(
           content:
             mode === 'CUSTOMIZE'
               ? `已从「策略广场」导入 **${template.name}** 的独立副本（后续广场原策略更新不会影响你的副本）。\n\n核心逻辑：${template.summary}\n\n你可以直接告诉我想要修改的币种、杠杆、止损比例或触发条件。`
-              : `已复制 **${template.name}** 到你的策略工作台（独立副本 ${created.version}）。请先运行「自动化代码检查」，确认画布参数与风控边界后即可部署模拟盘或实盘。`,
+              : `已复制 **${template.name}** 到你的策略工作台（独立副本 ${created.version}）。请先运行「自动化代码检查」，确认画布参数与风控边界后即可部署模拟盘或接入 Toobit 实盘。`,
           timestamp: now,
         };
         set((state) => ({
@@ -413,7 +346,7 @@ export const useAiProStore = create<AiProState>()(
               ? {
                   ...s,
                   codeCheckStatus: 'CHECKING',
-                  codeCheckLogs: ['[RUN] 正在启动隔离沙盒脚本校验生成代码...'],
+                  codeCheckLogs: ['[RUN] 正在校验策略参数与账户风控…'],
                 }
               : s
           ),
@@ -432,8 +365,7 @@ export const useAiProStore = create<AiProState>()(
         const sl = Number(exitNode?.params.find((p) => p.key === 'stopLossPct')?.value ?? 0);
 
         const logs: string[] = [
-          '[OK] Python AST 语法解析与依赖白名单校验通过',
-          '[OK] 权限边界静态扫描通过：无外部地址提现或主账户越权调用',
+          '[NOTE] 本地参数检查，不执行生成的 Python 代码。',
         ];
         let failed = false;
 
@@ -457,9 +389,9 @@ export const useAiProStore = create<AiProState>()(
         }
 
         if (!failed) {
-          logs.push('[OK] 沙盒模拟执行 20 根历史 K 线无运行时异常');
+          logs.push('[OK] 已核对交易币种、杠杆、单笔预算和止损配置');
           logs.push(
-            '[NOTE] 自动化检查仅验证代码可执行性与风控边界，不代表盈利能力或未来表现保证。'
+            '[NOTE] 本次检查仅验证当前参数，成交前会再次核对账户风控。'
           );
         }
 
@@ -503,10 +435,13 @@ export const useAiProStore = create<AiProState>()(
         }
         const strategy = state.strategies.find((s) => s.id === input.strategyId);
         if (!strategy) return { ok: false, error: '未找到目标策略' };
-        if (input.mode !== 'PAPER') return { ok: false, error: '预览分支只支持模拟盘；不接实盘撮合' };
+        if (input.mode !== 'PAPER') return { ok: false, error: '模拟引擎禁止实盘委托，请使用 Toobit 独立审批' };
         if (strategy.version !== input.approvedVersion) return { ok: false, error: '策略版本已变化，请重新审阅' };
         const paperRule = paperRuleFor(strategy);
-        if (!paperRule || !state.guardrails.symbolWhitelist.includes(strategy.symbol)) {
+        if (!state.guardrails.symbolWhitelist.includes(strategy.symbol)) {
+          return { ok: false, error: strategy.symbol + ' 不在 AI 交易白名单内' };
+        }
+        if (!paperRule) {
           return { ok: false, error: '模拟只支持有效的合约 EMA 交叉规则与已启用的执行、退出节点' };
         }
         if (![input.budgetUsd, input.maxLeverage, input.stopLossPct, input.maxDailyLossUsd].every((n) => Number.isFinite(n) && n > 0)
@@ -514,7 +449,6 @@ export const useAiProStore = create<AiProState>()(
             input.maxDailyLossUsd > state.guardrails.maxDailyLossUsd || ![1, 8, 24].includes(input.durationHours)) {
           return { ok: false, error: '请核对授权时长、预算、杠杆与止损等风控边界' };
         }
-
 
         const activeCount = state.deployments.filter((d) => d.status !== 'DEACTIVATED').length;
         if (activeCount >= state.guardrails.maxConcurrentStrategies) {
@@ -525,10 +459,10 @@ export const useAiProStore = create<AiProState>()(
         }
 
         if (strategy.marketType === 'USDS_M_FUTURES' && !state.permissions.allowFuturesTrading) {
-          return { ok: false, error: '未开启「合约交易权限」，请前往权限矩阵授权' };
+          return { ok: false, error: '未开启「合约交易权限」，请前往账户风控授权' };
         }
         if (strategy.marketType === 'SPOT' && !state.permissions.allowSpotTrading) {
-          return { ok: false, error: '未开启「现货交易权限」，请前往权限矩阵授权' };
+          return { ok: false, error: '未开启「现货交易权限」，请前往账户风控授权' };
         }
         if (input.maxLeverage > state.guardrails.maxLeverage) {
           return {
@@ -543,13 +477,17 @@ export const useAiProStore = create<AiProState>()(
           };
         }
 
-        const subAcc = state.subAccounts.find((a) => a.id === input.subAccountId);
+        const paper = usePaperStore.getState();
+        if (dailyNet(paper.dailySettlement) <= -state.guardrails.maxDailyLossUsd) {
+          return { ok: false, error: '今日已达账户亏损上限' };
+        }
+        const subAcc = paper.subAccounts.find((a) => a.id === input.subAccountId);
         if (!subAcc) return { ok: false, error: '请选择有效的专属 AI 策略子账户' };
         if (!subAcc.allowFutures || !state.permissions.futuresConfirmed) return { ok: false, error: '所选子账户或全局合约权限未授权' };
-        if (subAcc.balanceUsd < input.budgetUsd / input.maxLeverage) {
+        if (subAcc.balanceUsd < input.budgetUsd / input.maxLeverage + input.budgetUsd * TAKER_FEE_RATE) {
           return {
             ok: false,
-            error: `所选 AI 子账户可用余额不足（当前 ${subAcc.balanceUsd.toFixed(0)} U，低于所需模拟保证金），请先手动从主账户划转资金`,
+            error: `所选 AI 子账户可用余额不足（当前 ${subAcc.balanceUsd.toFixed(0)} U，不足以支付保证金和开仓费），请先划转资金`,
           };
         }
 
@@ -581,15 +519,6 @@ export const useAiProStore = create<AiProState>()(
           strategies: prev.strategies.map((s) =>
             s.id === strategy.id ? { ...s, needsReapproval: false } : s
           ),
-          subAccounts: prev.subAccounts.map((a) =>
-            a.id === subAcc.id
-              ? {
-                  ...a,
-                  allocatedUsd: a.allocatedUsd,
-                  boundStrategyId: strategy.id,
-                }
-              : a
-          ),
           auditLogs: prependLog(prev.auditLogs, {
             id: `log-${now}`,
             timestamp: now,
@@ -616,7 +545,7 @@ export const useAiProStore = create<AiProState>()(
       pauseDeployment: (deploymentId) => {
         const now = Date.now();
         const target = get().deployments.find((d) => d.id === deploymentId);
-        if (!target) return;
+        if (target?.status !== 'RUNNING') return;
         set((state) => ({
           deployments: state.deployments.map((d) =>
             d.id === deploymentId ? { ...d, status: 'PAUSED', updatedAt: now } : d
@@ -635,7 +564,7 @@ export const useAiProStore = create<AiProState>()(
         if (get().killSwitchActive) return;
         const now = Date.now();
         const target = get().deployments.find((d) => d.id === deploymentId);
-        if (!target?.paperRule || (target.authorizedUntil ?? 0) <= now || currentDayPnl(target, now) <= -Math.min(target.maxDailyLossUsd, get().guardrails.maxDailyLossUsd)) return;
+        if (target?.status !== 'PAUSED' || target.mode !== 'PAPER' || !target.paperRule || (target.authorizedUntil ?? 0) <= now || currentDayPnl(target, now) <= -Math.min(target.maxDailyLossUsd, get().guardrails.maxDailyLossUsd)) return;
         set((state) => ({
           deployments: state.deployments.map((d) =>
             d.id === deploymentId ? { ...d, status: 'RUNNING', resumedAt: now, updatedAt: now } : d
@@ -670,18 +599,12 @@ export const useAiProStore = create<AiProState>()(
               p.deploymentId === deploymentId
           )
           .forEach((p) => {
-            const px = tickers[p.symbol]?.lastPrice || p.entryPrice;
-            paper.closePosition(p.id, px, `停用策略 ${target.strategyName} 自动平仓`);
+            paper.requestClose(p.id, tickers[p.symbol]?.lastPrice, `停用策略 ${target.strategyName} 自动平仓`);
           });
 
         set((state) => ({
           deployments: state.deployments.map((d) =>
             d.id === deploymentId ? { ...d, status: 'DEACTIVATED', updatedAt: now } : d
-          ),
-          subAccounts: state.subAccounts.map((a) =>
-            a.id === target.subAccountId && target.mode === 'LIVE'
-              ? { ...a, allocatedUsd: Math.max(0, a.allocatedUsd - target.budgetUsd) }
-              : a
           ),
           auditLogs: prependLog(state.auditLogs, {
             id: `log-${now}`,
@@ -689,7 +612,8 @@ export const useAiProStore = create<AiProState>()(
             category: 'DEPLOY',
             severity: 'WARNING',
             summary: `已停用策略：${target.strategyName}（自动平仓并撤销所有挂单）`,
-            detail: '资金仍安全保留在专属 AI 策略子账户中，可随时手动划回主账户',
+            detail: usePaperStore.getState().positions.some(p => p.deploymentId === deploymentId)
+              ? '等待行情恢复后平仓' : '已按成交结果结算至原交易账户',
           }),
         }));
       },
@@ -710,21 +634,17 @@ export const useAiProStore = create<AiProState>()(
         }));
       },
 
-      recordDeploymentRealizedPnl: (deploymentId, realizedPnl, summary) => {
+      recordDeploymentRealizedPnl: (deploymentId, realizedPnl, summary, filledAt) => {
         const now = Date.now();
         const target = get().deployments.find((d) => d.id === deploymentId);
         if (!target) return;
+        const day = utcDay(filledAt);
+        const updateDaily = !target.dailyPnlDate || target.dailyPnlDate <= day;
         set((state) => ({
-          deployments: state.deployments.map((d) =>
-            d.id === deploymentId
-              ? { ...d, pnlUsd: +(d.pnlUsd + realizedPnl).toFixed(2), dailyPnlDate: utcDay(now), dailyPnlUsd: +(currentDayPnl(d, now) + realizedPnl).toFixed(2), updatedAt: now }
-              : d
-          ),
-          subAccounts: state.subAccounts.map((a) =>
-            a.id === target.subAccountId
-              ? { ...a, realizedPnlUsd: +(a.realizedPnlUsd + realizedPnl).toFixed(2) }
-              : a
-          ),
+          deployments: state.deployments.map(d => d.id !== deploymentId ? d : {
+            ...d, pnlUsd: +(d.pnlUsd + realizedPnl).toFixed(4), updatedAt: now,
+            ...(updateDaily && { dailyPnlDate: day, dailyPnlUsd: +(currentDayPnl(d, filledAt) + realizedPnl).toFixed(4) }),
+          }),
           auditLogs: prependLog(state.auditLogs, {
             id: `log-pnl-${now}`,
             timestamp: now,
@@ -737,146 +657,69 @@ export const useAiProStore = create<AiProState>()(
       },
 
       createSubAccount: (name, allowFutures) => {
-        const state = get();
-        if (state.subAccounts.length >= MAX_SUB_ACCOUNTS) {
-          return { ok: false, error: `最多支持创建 ${MAX_SUB_ACCOUNTS} 个独立 AI 策略子账户` };
+        const { subAccounts } = usePaperStore.getState();
+        if (subAccounts.length >= MAX_SUB_ACCOUNTS) {
+          return { ok: false, error: `最多可创建 ${MAX_SUB_ACCOUNTS} 个子账户` };
         }
         const trimmed = name.trim();
-        if (!trimmed) return { ok: false, error: '请输入子账户名称' };
-        const now = Date.now();
-        const id = `sub-ai-${now.toString(36).slice(-4)}`;
+        if (!trimmed || trimmed.length > 40 || ['主账户', 'AI 交易账户'].includes(trimmed)
+            || subAccounts.some(a => a.name === trimmed)) {
+          return { ok: false, error: '请输入 1–40 个字符的独立账户名称，避免重名' };
+        }
         const created: AiSubAccount = {
-          id,
-          name: trimmed,
-          balanceUsd: 0,
-          allocatedUsd: 0,
-          realizedPnlUsd: 0,
-          allowSpot: true,
-          allowFutures,
-          allowWithdraw: false,
-          createdAt: now,
+          id: crypto.randomUUID?.() ?? 'sub-' + Date.now() + '-' + Math.random(), name: trimmed, createdAt: Date.now(),
+          balanceUsd: 0, realizedPnlUsd: 0, allowFutures, allowWithdraw: false,
         };
-        set((prev) => ({
-          subAccounts: [...prev.subAccounts, created],
-          auditLogs: prependLog(prev.auditLogs, {
-            id: `log-${now}`,
-            timestamp: now,
-            category: 'TRANSFER',
-            severity: 'INFO',
-            summary: `新建独立 AI 策略子账户：${trimmed}`,
-            detail: `现货=开启 · 合约=${allowFutures ? '开启' : '关闭'} · 外部提现=永久禁止`,
-          }),
-        }));
-        return { ok: true, id };
+        usePaperStore.setState({ subAccounts: [...subAccounts, created] });
+        set(state => ({ auditLogs: prependLog(state.auditLogs, audit('TRANSFER', '创建子账户 · ' + trimmed)) }));
+        return { ok: true, id: created.id };
       },
 
-      transferFunds: (direction, subAccountId, amountUsd) => {
+      setSubFutures: (id, enabled) => {
+        const { subAccounts } = usePaperStore.getState();
+        const account = subAccounts.find(a => a.id === id);
+        if (!account || account.allowFutures === enabled) return;
+        usePaperStore.setState({ subAccounts: subAccounts.map(a => a.id === id ? { ...a, allowFutures: enabled } : a) });
+        const summary = account.name + (enabled ? ' · 已开启合约交易' : ' · 已关闭合约交易');
+        set(state => ({ auditLogs: prependLog(state.auditLogs, audit('RISK', summary)) }));
+      },
+
+      transferFunds: (direction, id, amount) => usePaperStore.getState().transferSubFunds(direction, id, amount),
+
+      updatePermissions: patch => {
+        const previous = get().permissions;
+        const next = { ...previous, ...patch, allowWithdraw: false as const };
+        const labels = { allowMarketAnalysis: 'AI 行情研判', allowSpotTrading: '现货买入', allowStockTrading: '股票买入',
+          allowFuturesTrading: '合约开仓', allowAutoRebalance: '自动调仓' };
+        const changed = (Object.keys(labels) as (keyof typeof labels)[])
+          .filter(key => previous[key] !== next[key])
+          .map(key => labels[key] + (next[key] ? '已开启' : '已关闭'));
+        set(state => ({
+          permissions: next,
+          auditLogs: prependLog(state.auditLogs, audit('RISK', '更新交易权限', changed.join(' · '))),
+        }));
+      },
+
+      updateGuardrails: patch => {
         const state = get();
-        const amt = Number(amountUsd);
-        if (!Number.isFinite(amt) || amt <= 0) {
-          return { ok: false, error: '请输入大于 0 的划转金额' };
-        }
-        const sub = state.subAccounts.find((a) => a.id === subAccountId);
-        if (!sub) return { ok: false, error: '未找到目标 AI 子账户' };
-
-        if (direction === 'MAIN_TO_SUB') {
-          if (amt > state.mainAccountBalance) {
-            return { ok: false, error: '主账户可用余额不足' };
-          }
-        } else {
-          const freeSub = Math.max(0, sub.balanceUsd - sub.allocatedUsd);
-          if (amt > freeSub) {
-            return {
-              ok: false,
-              error: `子账户可转出余额不足（当前未占用余额 ${freeSub.toFixed(2)} USDT，请先停用运行中实盘策略释放预算）`,
-            };
-          }
-        }
-
-        const now = Date.now();
-        set((prev) => ({
-          mainAccountBalance:
-            direction === 'MAIN_TO_SUB'
-              ? prev.mainAccountBalance - amt
-              : prev.mainAccountBalance + amt,
-          subAccounts: prev.subAccounts.map((a) =>
-            a.id === subAccountId
-              ? {
-                  ...a,
-                  balanceUsd: direction === 'MAIN_TO_SUB' ? a.balanceUsd + amt : a.balanceUsd - amt,
-                }
-              : a
-          ),
-          auditLogs: prependLog(prev.auditLogs, {
-            id: `log-${now}`,
-            timestamp: now,
-            category: 'TRANSFER',
-            severity: 'INFO',
-            summary:
-              direction === 'MAIN_TO_SUB'
-                ? `手动划转 ${amt.toFixed(2)} USDT：主账户 → ${sub.name}`
-                : `手动划转 ${amt.toFixed(2)} USDT：${sub.name} → 主账户`,
-            detail: '由用户本人显式操作完成（AI 智能体无权调拨主账户资金）',
-          }),
-        }));
-        return { ok: true };
+        const next = { ...state.guardrails, ...patch };
+        const { maxSingleOrderUsd, maxDailyLossUsd, maxLeverage, maxPriceDeviationPct, maxConcurrentStrategies } = next;
+        if (![maxSingleOrderUsd, maxDailyLossUsd, maxPriceDeviationPct].every(n => Number.isFinite(n) && n > 0)
+            || maxSingleOrderUsd < 100 || maxDailyLossUsd < 50 || maxPriceDeviationPct < 0.2 || maxPriceDeviationPct > 5
+            || !Number.isInteger(maxLeverage) || maxLeverage < 1 || maxLeverage > 20
+            || !Number.isInteger(maxConcurrentStrategies) || maxConcurrentStrategies < 1 || maxConcurrentStrategies > MAX_CONCURRENT_STRATEGIES
+            || maxConcurrentStrategies < state.deployments.filter(d => d.status !== 'DEACTIVATED').length
+            || !next.symbolWhitelist.length) return;
+        const detail = patch.symbolWhitelist
+          ? '允许 AI 交易 · ' + next.symbolWhitelist.join('、')
+          : `单笔 ${maxSingleOrderUsd} U · 日亏 ${maxDailyLossUsd} U · ${maxLeverage}x · 偏离 ${maxPriceDeviationPct}% · 最多 ${maxConcurrentStrategies} 个策略`;
+        set({ guardrails: next, auditLogs: prependLog(state.auditLogs, audit('RISK', '更新账户风控', detail)) });
       },
 
-      updatePermissions: (patch) => {
-        const now = Date.now();
-        set((state) => ({
-          permissions: {
-            ...state.permissions,
-            ...patch,
-            allowWithdraw: false,
-          },
-          auditLogs: prependLog(state.auditLogs, {
-            id: `log-${now}`,
-            timestamp: now,
-            category: 'RISK',
-            severity: 'INFO',
-            summary: '更新 AI 权限隔离矩阵配置',
-            detail: JSON.stringify(patch),
-          }),
-        }));
-      },
-
-      updateGuardrails: (patch) => {
-        const now = Date.now();
-        set((state) => ({
-          guardrails: {
-            ...state.guardrails,
-            ...patch,
-            maxConcurrentStrategies: Math.min(
-              MAX_CONCURRENT_STRATEGIES,
-              Math.max(1, patch.maxConcurrentStrategies ?? state.guardrails.maxConcurrentStrategies)
-            ),
-          },
-          auditLogs: prependLog(state.auditLogs, {
-            id: `log-${now}`,
-            timestamp: now,
-            category: 'RISK',
-            severity: 'INFO',
-            summary: '更新 AI 硬风控护栏参数',
-            detail: JSON.stringify(patch),
-          }),
-        }));
-      },
-
-      toggleWhitelistSymbol: (symbol) => {
-        set((state) => {
-          const exists = state.guardrails.symbolWhitelist.includes(symbol);
-          if (exists && state.guardrails.symbolWhitelist.length <= 1) return state;
-          const next = exists
-            ? state.guardrails.symbolWhitelist.filter((s) => s !== symbol)
-            : [...state.guardrails.symbolWhitelist, symbol];
-          return {
-            guardrails: {
-              ...state.guardrails,
-              symbolWhitelist: next,
-            },
-          };
-        });
+      toggleWhitelistSymbol: symbol => {
+        const { guardrails, updateGuardrails } = get();
+        const list = guardrails.symbolWhitelist;
+        updateGuardrails({ symbolWhitelist: list.includes(symbol) ? list.filter(s => s !== symbol) : [...list, symbol] });
       },
 
       triggerKillSwitch: (reason) => {
@@ -890,8 +733,7 @@ export const useAiProStore = create<AiProState>()(
         paper.positions
           .filter((p) => p.source === 'AI_AGENT')
           .forEach((p) => {
-            const px = tickers[p.symbol]?.lastPrice || p.entryPrice;
-            paper.closePosition(p.id, px, '🚨 全局紧急熔断 Kill Switch 强平');
+            paper.requestClose(p.id, tickers[p.symbol]?.lastPrice, '🚨 全局紧急熔断 Kill Switch 强平');
           });
 
         set((state) => ({
@@ -905,7 +747,8 @@ export const useAiProStore = create<AiProState>()(
             category: 'KILL_SWITCH',
             severity: 'CRITICAL',
             summary: `触发全局紧急熔断 Kill Switch（${reason || '用户手动触发'}）`,
-            detail: '已立即暂停全部运行中 AI 策略，平掉全部 AI 持仓并撤销所有 AI 挂单',
+            detail: usePaperStore.getState().positions.some(p => p.source === 'AI_AGENT')
+              ? '已暂停策略并撤销 AI 挂单，部分持仓等待行情恢复后平仓' : '已暂停全部 AI 策略，平掉 AI 持仓并撤销 AI 挂单',
           }),
         }));
       },
@@ -931,15 +774,26 @@ export const useAiProStore = create<AiProState>()(
         activeStrategyId: state.activeStrategyId,
         chatMessages: state.chatMessages,
         deployments: state.deployments,
-        mainAccountBalance: state.mainAccountBalance,
-        subAccounts: state.subAccounts,
+
         permissions: state.permissions,
         guardrails: state.guardrails,
         killSwitchActive: state.killSwitchActive,
         auditLogs: state.auditLogs,
       }),
       merge: (persisted, current) => {
-        const p = (persisted as Partial<AiProState> | undefined) ?? {};
+        const { subAccounts: legacy, mainAccountBalance: legacyBalance, ...p } =
+          (persisted as Partial<AiProState> & { subAccounts?: AiSubAccount[]; mainAccountBalance?: number }) ?? {};
+        const deployments = (p.deployments ?? []).filter(d => d.id !== 'dep-paper-default');
+        // The old demo balances were never debited from the paper account.
+        // Preserve user-created identities, but never credit fictitious funds.
+        if (legacy?.length && !usePaperStore.getState().subAccounts.length) {
+          const subAccounts = legacy
+            .filter(a => !['sub-ai-01', 'sub-ai-02'].includes(a.id) || deployments.some(d => d.subAccountId === a.id))
+            .map(({ id, name, createdAt, allowFutures }) => ({
+              id, name, createdAt, allowFutures, balanceUsd: 0, realizedPnlUsd: 0, allowWithdraw: false as const,
+            }));
+          if (subAccounts.length) usePaperStore.setState({ subAccounts });
+        }
         const cleanedMessages = (p.chatMessages ?? current.chatMessages).map((m) =>
           m.id === 'msg-welcome-1'
             ? {
@@ -952,10 +806,44 @@ export const useAiProStore = create<AiProState>()(
         return {
           ...current,
           ...p,
-          deployments: (p.deployments ?? current.deployments).map((d) => !d.paperRule && d.status === 'RUNNING' ? { ...d, status: 'PAUSED' as const } : d),
+          deployments: deployments.map(d => (legacyBalance !== undefined || !d.paperRule) && d.status === 'RUNNING'
+            ? { ...d, status: 'PAUSED' as const } : d),
+          guardrails: { ...current.guardrails, ...p.guardrails },
+          permissions: { ...current.permissions, ...p.permissions, allowWithdraw: false },
+          auditLogs: (p.auditLogs ?? []).filter(log => !log.id.startsWith('log-init-')
+            && !(legacy && log.category === 'TRANSFER' && log.summary.startsWith('手动划转'))),
           chatMessages: cleanedMessages,
         };
       },
     }
   )
 );
+
+// Loaded with the application, including when both strategy panels are closed.
+connectAccountPolicy({
+  read: useAiProStore.getState,
+  quote: symbol => useMarketStore.getState().tickers[symbol]?.lastPrice,
+  onReject: (symbol, reason) => {
+    useAiProStore.setState(state => ({
+      auditLogs: prependLog(state.auditLogs, audit('RISK', symbol + ' · 委托被拦截', reason, 'WARNING')),
+    }));
+  },
+  onReset: () => useAiProStore.setState({ deployments: [], auditLogs: [audit('RISK', '已重置模拟账户')] }),
+});
+
+// 每次撮合只追加一笔成交。恢复已有流水时不重复入账。
+const unsubscribePaper = usePaperStore.subscribe((state, previous) => {
+  const trade = state.tradeHistory[0];
+  if (trade && trade !== previous.tradeHistory[0] && trade.deploymentId && trade.realizedPnl !== undefined) {
+    useAiProStore.getState().recordDeploymentRealizedPnl(
+      trade.deploymentId, trade.realizedPnl,
+      `策略平仓结算：${trade.strategyName ?? trade.symbol} (${trade.note ?? trade.action})`, trade.timestamp,
+    );
+  }
+  const transfer = state.transfers[0];
+  if (!transfer || transfer === previous.transfers[0]) return;
+  useAiProStore.setState(ai => ({
+    auditLogs: prependLog(ai.auditLogs, audit('TRANSFER', transferLabel(transfer), transfer.amount.toFixed(2) + ' USDT')),
+  }));
+});
+if (import.meta.hot) import.meta.hot.dispose(unsubscribePaper);

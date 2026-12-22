@@ -82,6 +82,9 @@ export interface StrategyDeployment {
   symbol: SymbolCode;
   marketType: MarketType;
   mode: DeployMode;
+  /** Live workflow rehearsal. Only ever executed by the local paper engine. */
+  liveRehearsal?: boolean;
+  promotedFrom?: string;
   status: DeploymentStatus;
   subAccountId: string;
   budgetUsd: number;
@@ -104,19 +107,17 @@ export interface AiSubAccount {
   id: string;
   name: string;
   balanceUsd: number;
-  allocatedUsd: number;
   realizedPnlUsd: number;
-  allowSpot: boolean;
   allowFutures: boolean;
   /** 物理硬锁定：AI 策略子账户永久禁止外部提现 */
   allowWithdraw: false;
-  boundStrategyId?: string;
   createdAt: number;
 }
 
 export interface AiPermissions {
   allowMarketAnalysis: boolean;
   allowSpotTrading: boolean;
+  allowStockTrading: boolean;
   allowFuturesTrading: boolean;
   futuresConfirmed: boolean;
   allowAutoRebalance: boolean;

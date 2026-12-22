@@ -16,7 +16,9 @@ import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { HUB_TEMPLATES } from '@/shared/ai-pro/strategyCompiler';
 import type { StrategyInterval } from '@/shared/ai-pro/types';
 import type { SymbolCode } from '@/shared/binance/types';
-import { cn } from '@/shared/lib/cn';
+import { cn, formatUsd } from '@/shared/lib/cn';
+import { openDesk } from '@/shared/layout/deskNavigation';
+import { usePaperStore } from '@/shared/paper-engine/paperStore';
 
 export type StrategyExecutionType = 'ONE_SHOT' | 'CONTINUOUS';
 type CreateMode = 'prompt' | 'wizard' | 'template';
@@ -169,7 +171,7 @@ export function StepCreateStrategy({
 
   const modeHint =
     executionType === 'ONE_SHOT'
-      ? '单笔交易策略（满足条件仅执行 1 次并自动结束）'
+      ? '单笔交易草稿（批准模拟运行后会在授权期内持续检查信号）'
       : '连续交易策略（按周期持续监听信号并自动循环开平仓）';
 
   function handleAiAutoGenerate() {
@@ -224,202 +226,106 @@ export function StepCreateStrategy({
     onProceedToCanvas();
   }
 
+  const limits = useAiProStore(s => s.guardrails);
+  const permissions = useAiProStore(s => s.permissions);
+  const halted = useAiProStore(s => s.killSwitchActive);
+  const accounts = usePaperStore(s => s.subAccounts);
+  const selectedSymbol = createMode === 'template' ? HUB_TEMPLATES[selectedTemplateIdx]?.symbol
+    : createMode === 'prompt' ? aiProposal?.symbol : symbol;
+  const allowed = selectedSymbol && limits.symbolWhitelist.includes(selectedSymbol);
+  const ready = accounts.filter(a => a.allowFutures && a.balanceUsd > 0);
+  const selection = 'border-foreground/60 bg-secondary text-foreground';
+  const idle = 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground';
+
   return (
-    <div className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
-      <div className="flex-1 overflow-y-auto px-5 py-6">
-        <div className="mx-auto w-full max-w-3xl space-y-6">
-          {/* 1. 基础信息：策略名称 + 执行类型 */}
-          <section className="space-y-4">
-            <div>
-              <label
-                htmlFor="strategy-name-input"
-                className="mb-1.5 block text-xs font-semibold text-foreground"
-              >
-                策略名称
-              </label>
-              <input
-                id="strategy-name-input"
-                type="text"
-                value={strategyName}
-                onChange={(e) => setStrategyName(e.target.value)}
-                placeholder="例如：BTC 15m 顺势突破策略（留空则自动命名）"
-                className="w-full rounded-lg border border-input bg-muted/40 px-3.5 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ai focus:bg-card focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1.5 text-xs font-semibold text-foreground">执行类型</div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => onExecutionTypeChange('ONE_SHOT')}
-                  className={cn(
-                    'flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-all cursor-pointer',
-                    executionType === 'ONE_SHOT'
-                      ? 'border-ai bg-ai/10 ring-1 ring-ai/30'
-                      : 'border-border bg-muted/20 hover:border-ring'
-                  )}
-                >
-                  <div
-                    className={cn(
-                      'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1',
-                      executionType === 'ONE_SHOT'
-                        ? 'bg-ai/20 text-ai ring-ai/40'
-                        : 'bg-secondary text-muted-foreground ring-border'
-                    )}
-                  >
-                    <Crosshair className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-foreground">单笔交易策略</div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
-                      触发开仓 1 次后自动结束，不循环
-                    </div>
-                  </div>
+    <div className="mx-auto grid max-w-[1120px] items-start gap-4 text-xs @[900px]/studio:grid-cols-[minmax(0,1fr)_296px]">
+      <div className="min-w-0 rounded-xl border border-border bg-card">
+        <div className="space-y-5 p-4 @[600px]/studio:p-6">
+          <h1 className="text-lg font-semibold tracking-tight">创建策略</h1>
+          <label className="block">
+            <span className="mb-2 block font-medium">策略名称</span>
+            <input type="text" value={strategyName} onChange={e => setStrategyName(e.target.value)}
+              placeholder="留空则自动命名"
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2.5 text-sm focus:border-ring focus:outline-none" />
+          </label>
+          <div>
+            <h2 className="mb-2 font-medium">执行类型</h2>
+            <div className="grid gap-2 @[520px]/studio:grid-cols-2">
+              {([
+                { id: 'ONE_SHOT', label: '单笔交易策略', hint: '按一次信号配置交易', Icon: Crosshair },
+                { id: 'CONTINUOUS', label: '连续交易策略', hint: '按周期持续监听开平仓信号', Icon: Repeat },
+              ] as const).map(({ id, label, hint, Icon }) => (
+                <button key={id} aria-pressed={executionType === id} onClick={() => onExecutionTypeChange(id)}
+                  className={cn('flex items-center gap-3 rounded-xl border p-3.5 text-left transition-colors',
+                    executionType === id ? selection : idle)}>
+                  <Icon size={19} strokeWidth={1.6} className="shrink-0" />
+                  <span className="flex-1">
+                    <span className="block text-[13px] font-semibold text-foreground">{label}</span>
+                    <span className="mt-1 block text-[11px] text-muted-foreground">{hint}</span>
+                  </span>
+                  <span className={cn('grid size-4 shrink-0 place-items-center rounded-full border',
+                    executionType === id ? 'border-foreground' : 'border-muted-foreground/50')}>
+                    {executionType === id && <span className="size-2 rounded-full bg-foreground" />}
+                  </span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => onExecutionTypeChange('CONTINUOUS')}
-                  className={cn(
-                    'flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-all cursor-pointer',
-                    executionType === 'CONTINUOUS'
-                      ? 'border-ai bg-ai/10 ring-1 ring-ai/30'
-                      : 'border-border bg-muted/20 hover:border-ring'
-                  )}
-                >
-                  <div
-                    className={cn(
-                      'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1',
-                      executionType === 'CONTINUOUS'
-                        ? 'bg-ai/20 text-ai ring-ai/40'
-                        : 'bg-secondary text-muted-foreground ring-border'
-                    )}
-                  >
-                    <Repeat className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-foreground">连续交易策略</span>
-                      <span className="rounded bg-ai/15 px-1.5 py-0.5 text-[10px] font-medium text-ai">
-                        推荐
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
-                      按周期持续监听信号，自动循环开平仓
-                    </div>
-                  </div>
-                </button>
-              </div>
+              ))}
             </div>
-          </section>
-
-          <div className="h-px bg-border" />
-
-          {/* 2. 创建方式（Tab 切换） */}
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">配置初始策略逻辑</span>
-              <div className="inline-flex rounded-lg bg-muted p-0.5">
-                {(
-                  [
-                    { id: 'wizard', label: '参数向导', Icon: SlidersHorizontal },
-                    { id: 'prompt', label: '自然语言描述', Icon: Sparkles },
-                    { id: 'template', label: '使用模板', Icon: LayoutTemplate },
-                  ] as const
-                ).map(({ id, label, Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setCreateMode(id)}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
-                      createMode === id
-                        ? 'bg-card text-foreground shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Tab 1: 参数向导 */}
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 border-b border-border">
+            {([
+              { id: 'wizard', label: '参数向导', Icon: SlidersHorizontal },
+              { id: 'prompt', label: '自然语言描述', Icon: Sparkles },
+              { id: 'template', label: '使用模板', Icon: LayoutTemplate },
+            ] as const).map(({ id, label, Icon }) => (
+              <button key={id} type="button" aria-pressed={createMode === id} onClick={() => setCreateMode(id)}
+                className={cn('inline-flex items-center gap-1.5 border-b-2 py-2.5 font-medium transition-colors',
+                  createMode === id ? 'border-foreground text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
+                <Icon size={14} />{label}
+              </button>
+            ))}
+          </div>
+          <section>
             {createMode === 'wizard' && (
-              <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <div className="mb-1.5 text-[11px] text-muted-foreground">交易标的</div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {SYMBOLS.map((sym) => (
-                        <button
-                          key={sym}
-                          type="button"
-                          onClick={() => setSymbol(sym)}
-                          className={cn(
-                            'rounded-lg border py-2 text-xs font-medium transition-colors cursor-pointer font-tabular',
-                            symbol === sym
-                              ? 'border-ai bg-ai/15 text-ai'
-                              : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                          )}
-                        >
-                          {sym.replace('USDT', '')}
-                        </button>
-                      ))}
+              <div className="space-y-5">
+                <div className="grid gap-4 @[600px]/studio:grid-cols-2">
+                  {(['symbol', 'interval'] as const).map(key => (
+                    <div key={key}>
+                      <h3 className="mb-2 font-medium">{key === 'symbol' ? '交易标的' : 'K 线周期'}</h3>
+                      <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
+                        {(key === 'symbol' ? SYMBOLS : INTERVALS).map(value => {
+                          const active = value === (key === 'symbol' ? symbol : interval);
+                          return (
+                            <button key={value} type="button" aria-pressed={active}
+                              onClick={() => key === 'symbol' ? setSymbol(value) : setInterval(value as StrategyInterval)}
+                              className={cn('rounded-md py-2 font-medium font-tabular transition-colors',
+                                active ? 'bg-secondary text-foreground shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:text-foreground')}>
+                              {value.replace('USDT', '')}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-
-                  <div>
-                    <div className="mb-1.5 text-[11px] text-muted-foreground">K 线周期</div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {INTERVALS.map((iv) => (
-                        <button
-                          key={iv}
-                          type="button"
-                          onClick={() => setInterval(iv)}
-                          className={cn(
-                            'rounded-lg border py-2 text-xs font-medium transition-colors cursor-pointer font-tabular',
-                            interval === iv
-                              ? 'border-ai bg-ai/15 text-ai'
-                              : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                          )}
-                        >
-                          {iv}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  ))}
                 </div>
-
                 <div>
-                  <div className="mb-1.5 text-[11px] text-muted-foreground">风控风格</div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    {STYLE_PRESETS.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setStyleId(p.id)}
-                        className={cn(
-                          'rounded-lg border p-3 text-left transition-colors cursor-pointer',
-                          styleId === p.id
-                            ? 'border-ai bg-ai/15 text-foreground'
-                            : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                        )}
-                      >
-                        <div className="text-xs font-semibold">{p.label}</div>
-                        <div className="mt-1 text-[10px] opacity-80 font-tabular">{p.summary}</div>
+                  <h3 className="mb-2 font-medium">风控风格</h3>
+                  <div className="grid gap-2 @[580px]/studio:grid-cols-3">
+                    {STYLE_PRESETS.map(preset => (
+                      <button key={preset.id} aria-pressed={styleId === preset.id} onClick={() => setStyleId(preset.id)}
+                        className={cn('rounded-lg border p-3 text-left transition-colors', styleId === preset.id ? selection : idle)}>
+                        <span className="flex justify-between gap-1 font-medium text-foreground">
+                          {preset.label}{styleId === preset.id && <Check size={14} />}
+                        </span>
+                        <span className="mt-1.5 block text-[11px] leading-5 text-muted-foreground font-tabular">{preset.summary}</span>
                       </button>
                     ))}
                   </div>
                 </div>
               </div>
             )}
-
             {/* Tab 2: 自然语言描述 + AI 自动生成策略 */}
             {createMode === 'prompt' && (
-              <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+              <div className="space-y-3">
                 <textarea
                   rows={4}
                   value={promptInput}
@@ -428,12 +334,12 @@ export function StepCreateStrategy({
                     if (aiProposal) setAiProposal(null);
                   }}
                   placeholder="描述你的持仓或交易想法，例如：我现在现货开仓 10 万 U 的 BTC，给我一个合约对冲策略"
-                  className="w-full resize-none rounded-lg border border-input bg-card p-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-ai focus:outline-none"
+                  className="w-full resize-none rounded-lg border border-input bg-card p-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                    <span className="text-muted-foreground">示例：</span>
+                    <span className="text-muted-foreground">示例</span>
                     {[
                       '现货开仓 10 万 U 的 BTC，给我一个合约对冲策略',
                       'ETH 1h RSI 超卖反弹，3x 杠杆，止损 1.5%，止盈 4%',
@@ -445,7 +351,7 @@ export function StepCreateStrategy({
                           setPromptInput(sample);
                           setAiProposal(null);
                         }}
-                        className="rounded-md border border-border bg-card px-2 py-1 text-muted-foreground hover:border-ai/40 hover:text-foreground cursor-pointer"
+                        className="rounded-md border border-border bg-card px-2 py-1 text-muted-foreground hover:border-ring hover:text-foreground cursor-pointer"
                       >
                         {sample}
                       </button>
@@ -456,7 +362,7 @@ export function StepCreateStrategy({
                     type="button"
                     disabled={!promptInput.trim() || aiGenerating}
                     onClick={handleAiAutoGenerate}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-ai px-3.5 py-1.5 text-xs font-semibold text-ai-foreground hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-45 cursor-pointer"
                   >
                     {aiGenerating ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -469,7 +375,7 @@ export function StepCreateStrategy({
 
                 {/* AI 生成结果预览卡 */}
                 {aiProposal && (
-                  <div className="rounded-xl border border-ai/40 bg-ai/5 p-3.5 text-xs">
+                  <div className="rounded-xl border border-border bg-muted p-3.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 font-semibold text-foreground">
                         <CheckCircle2 className="h-4 w-4 text-buy" />
@@ -512,83 +418,59 @@ export function StepCreateStrategy({
               </div>
             )}
 
-            {/* Tab 3: 使用模板 */}
             {createMode === 'template' && (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                {HUB_TEMPLATES.slice(0, 3).map((tpl, idx) => {
-                  const selected = selectedTemplateIdx === idx;
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => setSelectedTemplateIdx(idx)}
-                      className={cn(
-                        'flex flex-col justify-between rounded-xl border p-3.5 text-left transition-all cursor-pointer',
-                        selected
-                          ? 'border-ai bg-ai/10 ring-1 ring-ai/30'
-                          : 'border-border bg-muted/20 hover:border-ring'
-                      )}
-                    >
-                      <div>
-                        <div className="text-xs font-semibold text-foreground">{tpl.name}</div>
-                        <div className="mt-1 text-[10px] text-muted-foreground font-tabular">
-                          {tpl.symbol} · {tpl.interval}
-                        </div>
-                        <p className="mt-1.5 line-clamp-2 text-[11px] text-muted-foreground">
-                          {tpl.summary}
-                        </p>
-                      </div>
-                      <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-2 text-[10px] font-tabular">
-                        <span className="text-buy">
-                          90日 +{tpl.backtestPreview.return90dPct.toFixed(1)}%
-                        </span>
-                        <span className="text-muted-foreground">
-                          胜率 {tpl.backtestPreview.winRatePct.toFixed(0)}%
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="grid gap-2">
+                {HUB_TEMPLATES.slice(0, 3).map((tpl, index) => (
+                  <button key={tpl.id} aria-pressed={index === selectedTemplateIdx} onClick={() => setSelectedTemplateIdx(index)}
+                    className={cn('rounded-lg border p-3 text-left', index === selectedTemplateIdx ? selection : idle)}>
+                    <span className="flex items-center justify-between gap-2 font-medium text-foreground">
+                      {tpl.name} {index === selectedTemplateIdx && <Check size={14} />}
+                    </span>
+                    <span className="mt-1 block text-[11px] leading-5 text-muted-foreground">{tpl.symbol} · {tpl.interval} · {tpl.summary}</span>
+                  </button>
+                ))}
               </div>
             )}
           </section>
         </div>
-      </div>
-
-      {/* 底部操作栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-5 py-3">
-        <div className="text-xs text-muted-foreground">
-          {strategyName.trim() ? (
-            <>
-              策略：<strong className="text-foreground">{strategyName.trim()}</strong> ·{' '}
-            </>
-          ) : null}
-          {executionType === 'ONE_SHOT' ? '单笔交易策略' : '连续交易策略'}
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleSaveDraft}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer',
-              draftSaved
-                ? 'border-buy/40 bg-buy/10 text-buy'
-                : 'border-border bg-card text-foreground hover:bg-secondary'
-            )}
-          >
-            {draftSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
-            {draftSaved ? '已保存草稿（可在策略管理中心查看）' : '保存策略草稿'}
+        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-4 @[600px]/studio:px-6">
+          <button onClick={handleSaveDraft} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3.5 py-2.5 font-medium hover:bg-secondary">
+            {draftSaved ? <Check size={14} /> : <Save size={14} />}{draftSaved ? '已保存草稿' : '保存策略草稿'}
           </button>
-          <button
-            type="button"
-            onClick={handleGenerate}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
-          >
-            生成策略画布
-            <ArrowRight className="h-3.5 w-3.5" />
+          <button onClick={handleGenerate} className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2.5 font-semibold text-primary-foreground hover:opacity-90">
+            生成策略画布 <ArrowRight size={14} />
+          </button>
+        </footer>
+      </div>
+      <aside className="space-y-4 rounded-xl border border-border bg-card p-5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">账户风控</h2>
+          <button onClick={() => openDesk('riskCenter')} className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground">
+            管理 <ArrowRight size={13} />
           </button>
         </div>
-      </div>
+        <div className="space-y-2.5 border-y border-border py-4">
+          <div className="flex justify-between gap-2">
+            <span className="text-muted-foreground">合约开仓</span>
+            {halted || !permissions.allowFuturesTrading || !permissions.futuresConfirmed
+              ? <span className="text-warning">{halted ? '已熔断' : '已关闭'}</span>
+              : <span className="inline-flex items-center gap-1 text-buy"><CheckCircle2 size={13} />已授权</span>}
+          </div>
+          <div className="flex justify-between gap-2"><span className="text-muted-foreground">可用子账户</span>{ready.length} / {accounts.length}</div>
+          {selectedSymbol && <div className="flex justify-between gap-2">
+            <span className="text-muted-foreground">{selectedSymbol}</span>
+            <span className={allowed ? 'text-foreground' : 'text-warning'}>{allowed ? '已在白名单' : '未加入白名单'}</span>
+          </div>}
+        </div>
+        <dl className="space-y-3 font-tabular">
+          <div className="flex justify-between gap-2"><dt className="text-muted-foreground">单笔名义上限</dt><dd>{formatUsd(limits.maxSingleOrderUsd)} U</dd></div>
+          <div className="flex justify-between gap-2"><dt className="text-muted-foreground">合约杠杆上限</dt><dd>{limits.maxLeverage}×</dd></div>
+          <div className="flex justify-between gap-2"><dt className="text-muted-foreground">单日亏损上限</dt><dd>{formatUsd(limits.maxDailyLossUsd)} U</dd></div>
+        </dl>
+        {!ready.length && <p className="rounded-lg bg-muted p-3 text-[11px] leading-5 text-muted-foreground">
+          模拟部署前，请先为已授权合约的子账户划入资金。
+        </p>}
+      </aside>
     </div>
   );
 }

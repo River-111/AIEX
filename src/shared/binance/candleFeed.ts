@@ -1,11 +1,10 @@
 import { saveSnapshot } from './displayCache';
 import { restDelay, fetchBinanceCandles, type BinanceChartInterval } from './publicRest';
-import type { TradeSync } from './tradeSequence';
 import type { CandleBar, MarketTrade } from './types';
 
 const LIMIT = 200;
 const seconds = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 };
-type Event = 'snapshot' | 'update' | 'stale' | 'unavailable' | 'syncing' | 'gap';
+type Event = 'snapshot' | 'update' | 'stale' | 'unavailable';
 type Listener = (bars: CandleBar[], event: Event) => void;
 interface Channel {
   symbol: string;
@@ -19,14 +18,11 @@ interface Channel {
 }
 
 const channels = new Map<string, Channel>();
-const sync = new Map<string, TradeSync>();
 const observers = new Set<() => void>();
 let online = false;
 
 // One history request per (symbol, interval), including when both charts need 1m.
 function snapshotState(channel: Channel): Event {
-  const state = sync.get(channel.symbol);
-  if (state && state !== 'ready') return state;
   if (!channel.bars.length) return 'unavailable';
   return online && !channel.stale ? 'snapshot' : 'stale';
 }
@@ -54,7 +50,7 @@ async function refresh(channel: Channel) {
       else if (bar.time === last.time) {
         const coversRange = last.high >= bar.high && last.low <= bar.low;
         if (channel.liveBarTime === bar.time) {
-          const live = online && channel.stale === false && sync.get(channel.symbol) !== 'gap';
+          const live = online && channel.stale === false;
           last.high = live ? bar.high : Math.max(last.high, bar.high);
           last.low = live ? bar.low : Math.min(last.low, bar.low);
           last.close = bar.close;
@@ -82,7 +78,7 @@ export function subscribeCandles(symbol: string, interval: BinanceChartInterval,
   const channel: Channel = channels.get(key) ?? { symbol, interval, bars: [], listeners: new Set() };
   channels.set(key, channel);
   channel.listeners.add(listener);
-  if (channel.bars.length || sync.get(symbol) === 'syncing') listener(channel.bars, snapshotState(channel));
+  if (channel.bars.length) listener(channel.bars, snapshotState(channel));
   if (channel.listeners.size === 1) {
     observers.forEach(notify => notify());
     void refresh(channel);
@@ -97,6 +93,12 @@ export function subscribeCandles(symbol: string, interval: BinanceChartInterval,
     channel.liveBarTime = undefined;
     observers.forEach(notify => notify());
   };
+}
+
+/** Live subscribers only. Never promote a cached display snapshot to a trading input. */
+export function liveCandles(symbol: string, interval: BinanceChartInterval) {
+  const channel = channels.get(symbol + ':' + interval);
+  if (channel?.listeners.size && snapshotState(channel) === 'snapshot') return channel.bars;
 }
 
 export function watchCandleSymbols(listener: (symbols: Set<string>) => void) {
@@ -118,17 +120,6 @@ export function setFeedConnected(connected: boolean) {
   }
 }
 
-export function setTradeSync(symbol: string, state: TradeSync) {
-  sync.set(symbol, state);
-  for (const c of channels.values()) {
-    if (c.symbol !== symbol || !c.listeners.size) continue;
-    if (state !== 'ready' || c.bars.length) emit(c);
-    if (state !== 'syncing') void refresh(c);
-  }
-}
-
-// Live OHLC and paper execution consume the very same normalized, ordered trades.
-// A recovered batch may span multiple bars. Publish it once, without flashing old quotes.
 export function applyCandleTrades(symbol: string, trades: MarketTrade[]) {
   for (const c of channels.values()) {
     if (c.symbol !== symbol || !c.listeners.size) continue;

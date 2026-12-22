@@ -86,7 +86,7 @@ test('matching uses stable symbol ids and rejects different workspaces, periods,
 test('rechecking reads only an available live close without changing the captured price', () => {
   const s = captureChart(ctx,true);
   const next = {...ctx, bars:[...bars,{...bars.at(-1),time:6000,close:200}]};
-  for (const liveEvent of ['snapshot','update','syncing','gap']) {
+  for (const liveEvent of ['snapshot','update']) {
     assert.equal(checkPrice({...next,liveEvent},s), 200);
   }
   for (const liveEvent of ['loading','unavailable','stale']) {

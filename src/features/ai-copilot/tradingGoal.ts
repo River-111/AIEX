@@ -20,13 +20,33 @@ type Book = { positions: Position[]; openOrders: OpenOrder[]; tradeHistory: Trad
 type Limits = { dailyLossLimit: number; riskPerTradeUsd: number };
 
 export function goalStatus(goal: TradingGoal, config: Limits, book: Book, day = Date.now()) {
+  return riskStatus(goal, config, book, day);
+}
+
+export function freeRiskStatus(config: Limits, book: Book, day = Date.now()) {
+  return riskStatus(null, config, book, day);
+}
+
+function riskStatus(goal: TradingGoal | null, config: Limits, book: Book, day: number) {
   const { start, end } = dayBounds(day);
   let net = 0, wins = 0, losses = 0, reserved = 0;
+  // A partial close contributes to the daily PnL immediately. Only completed
+  // positions count towards a losing streak, once each, in settlement order.
+  const pnlByPosition = new Map<string, number>();
+  const closed: { id: string; time: number }[] = [];
   for (const r of book.tradeHistory) {
     if (r.source !== 'AI_AGENT' || r.timestamp < start || r.timestamp >= end || r.realizedPnl === undefined) continue;
+    const id = r.positionId ?? r.id;
+    pnlByPosition.set(id, (pnlByPosition.get(id) ?? 0) + r.realizedPnl);
+    if (r.action === 'CLOSE_LONG' || r.action === 'CLOSE_SHORT') closed.push({ id, time: r.timestamp });
     net += r.realizedPnl;
     if (r.realizedPnl > 0) wins++;
     if (r.realizedPnl < 0) losses++;
+  }
+  let lossStreak = 0;
+  for (const { id } of closed.sort((a, b) => b.time - a.time)) {
+    if ((pnlByPosition.get(id) ?? 0) >= 0) break;
+    lossStreak++;
   }
   net = +net.toFixed(4);
   for (const item of [...book.positions, ...book.openOrders]) {
@@ -40,13 +60,13 @@ export function goalStatus(goal: TradingGoal, config: Limits, book: Book, day = 
     const loss = item.side === 'LONG' ? entry - stop : stop - entry;
     reserved += Math.max(0, loss + (entry + stop) * TAKER_FEE_RATE) * item.size + 0.0001;
   }
-  const cap = Math.min(goal.loss, config.dailyLossLimit);
+  const cap = goal ? Math.min(goal.loss, config.dailyLossLimit) : config.dailyLossLimit;
   const remaining = Math.max(0, cap + Math.min(0, net) - reserved);
-  const budget = Math.floor(Math.min(goal.perTrade, config.riskPerTradeUsd, remaining) * 100 + 1e-9) / 100;
+  const budget = Math.floor(Math.min(goal?.perTrade ?? Infinity, config.riskPerTradeUsd, remaining) * 100 + 1e-9) / 100;
   const incomplete = book.tradeHistory.length >= TRADE_HISTORY_LIMIT && book.tradeHistory.every(r => r.timestamp >= start);
-  const reason = incomplete ? '今日流水达到保留上限，无法核对全天盈亏' : !validGoal(goal) || !(cap > 0) || !Number.isFinite(net + budget) ? '目标参数无效'
-    : net >= goal.profit ? '今日盈利已达标' : net <= -cap ? '触及今日亏损上限' : '';
-  return { net, wins, losses, remaining, reserved, cap, budget: reason ? 0 : budget, reason, start, end };
+  const reason = incomplete ? '今日流水达到保留上限，无法核对全天盈亏' : (goal && !validGoal(goal)) || !(cap > 0) || !Number.isFinite(net + budget + cap) ? '风险参数无效'
+    : goal && net >= goal.profit ? '今日盈利已达标' : net <= -cap ? '触及今日亏损上限' : '';
+  return { net, wins, losses, lossStreak, remaining, reserved, cap, budget: reason ? 0 : budget, reason, start, end };
 }
 
 export function parseGoal(text: string) {

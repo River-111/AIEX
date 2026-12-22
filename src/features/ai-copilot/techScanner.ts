@@ -40,7 +40,7 @@ function calcRsiLast(closes: number[], period = 14): number {
 }
 
 function calcAtrPct(candles: CandleBar[], period = 14): number {
-  if (candles.length < period + 1) return 0.6;
+  if (candles.length < period + 1) return NaN;
   const slice = candles.slice(-period - 1);
   let sum = 0;
   for (let i = 1; i < slice.length; i++) {
@@ -50,7 +50,7 @@ function calcAtrPct(candles: CandleBar[], period = 14): number {
     sum += tr;
   }
   const atr = sum / period;
-  const lastClose = slice[slice.length - 1].close || 1;
+  const lastClose = slice[slice.length - 1].close;
   return (atr / lastClose) * 100;
 }
 
@@ -63,7 +63,7 @@ export interface TechSignalResult {
 
 /**
  * 扫描 当前合约及 BTC/ETH/SOL 币安 15m 实时 K 线与多指标（EMA20/50/100、RSI14、布林带、ATR、量比），
- * 仅在刚收盘的 K 线上识别高胜率结构（杜绝未收盘闪烁），再交给 DeepSeek 做最终拍板。
+ * 仅在已收盘的 K 线上识别结构，再用同币种的分钟线与盘口复核。
  */
 export async function scanTechnicalSignals(): Promise<TechSignalResult[]> {
   const results: TechSignalResult[] = [];
@@ -72,7 +72,9 @@ export async function scanTechnicalSignals(): Promise<TechSignalResult[]> {
     [...new Set([...TRACKED_SYMBOLS, useMarketStore.getState().activeSymbol])].map(async (symbol) => {
       const all = await fetchBinance15mKlines(symbol);
       // 取倒数第 2 根（刚收盘确认的 15m K 线），避免盘中假闪烁
-      if (all.length < 60) return null;
+      const interval = 15 * 60;
+      const currentBar = Math.floor(Date.now() / 1000 / interval) * interval;
+      if (all.length < 60 || all.some((bar, i) => bar.time !== currentBar - (all.length - 1 - i) * interval)) return null;
       const closed = all.slice(0, -1);
       const bar = closed[closed.length - 1];
       const closes = closed.map((c) => c.close);
@@ -83,6 +85,7 @@ export async function scanTechnicalSignals(): Promise<TechSignalResult[]> {
       const ema100 = calcEmaLast(closes, 100);
       const rsi14 = calcRsiLast(closes, 14);
       const atrPct = calcAtrPct(closed, 14);
+      if (!Number.isFinite(atrPct) || atrPct <= 0) return null;
 
       const volSlice = volumes.slice(-21, -1);
       const avgVol = volSlice.reduce((a, b) => a + b, 0) / Math.max(1, volSlice.length);
@@ -171,7 +174,15 @@ export async function scanTechnicalSignals(): Promise<TechSignalResult[]> {
         sentiment: side,
         importance,
         volatilityTier: importance >= 82 ? 'EXTREME' : 'HIGH',
-        impactBreakdown: `币安 15m 真实 K 线多指标共振 · ${metricsStr}`,
+        impactBreakdown: `15 分钟已收盘 K 线 · 均线回踩或反抽 82 分，放量突破 84 分，布林带反转 80 分。`,
+        scoringDetails: [
+          `开 / 高 / 低 / 收 · ${bar.open} / ${bar.high} / ${bar.low} / ${bar.close}`,
+          importance === 84
+            ? `前 15 根高低点 ${hh15} / ${ll15}，EMA50 ${+ema50.toPrecision(7)}，量比 ${volRatio.toFixed(3)} ≥ 1.35。`
+            : importance === 82
+              ? `EMA20 / 50 / 100 · ${[ema20, ema50, ema100].map(n => +n.toPrecision(7)).join(' / ')}，RSI ${rsi14.toFixed(2)}（${side === 'BULLISH' ? '42–66' : '34–58'}）。`
+              : `布林带上轨 / 下轨 · ${+bbUpper.toPrecision(7)} / ${+bbLower.toPrecision(7)}，RSI ${rsi14.toFixed(2)} ${side === 'BULLISH' ? '≤ 31' : '≥ 69'}。`,
+        ],
         impactScore: Number((importance / 10).toFixed(1)),
         symbols: [symbol],
         publishedAt: Date.now(),

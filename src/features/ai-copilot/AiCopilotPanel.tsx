@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { cn, formatPrice } from '@/shared/lib/cn';
 import {
@@ -23,7 +24,8 @@ import { springGentle } from '@/shared/motion/presets';
 import { getDisplayTitle, useNewsStore } from '@/shared/news-feed/newsStore';
 import { usePaperStore } from '@/shared/paper-engine/paperStore';
 import { useSmartMoneyStore } from '@/shared/smart-money/smartMoneyStore';
-import { type AiStrategySuite, cappedOrderSize, generateStrategySuite } from './aiSignalEngine';
+import { type AiStrategySuite, cappedOrderSize, generateStrategySuite, measureAtr } from './aiSignalEngine';
+import { modelMarket } from './signalSnapshot';
 import { AutoTraderCard } from './AutoTraderCard';
 import { useAutoTraderStore } from './autoTraderStore';
 import { startAutoTraderWithSweep } from './startAutoTraderWithSweep';
@@ -49,6 +51,9 @@ export function AiCopilotPanel({
   const placeOrder = usePaperStore((s) => s.placeOrder);
   const closePosition = usePaperStore((s) => s.closePosition);
 
+  const limits = useAiProStore(s => s.guardrails);
+  const analysis = useAiProStore(s => s.permissions.allowMarketAnalysis);
+  const [orderError, setOrderError] = useState('');
   const autoRunning = useAutoTraderStore((s) => s.running);
   const autoConfig = useAutoTraderStore((s) => s.config);
   const stopAuto = useAutoTraderStore((s) => s.stop);
@@ -60,6 +65,7 @@ export function AiCopilotPanel({
   const [selectedPlanIdx, setSelectedPlanIdx] = useState(0);
 
   const runScan = (forceLlm = false) => {
+    if (!analysis) return;
     const mState = useMarketStore.getState();
     const sym = mState.activeSymbol;
     const lp = mState.tickers[sym].lastPrice;
@@ -82,7 +88,8 @@ export function AiCopilotPanel({
       activeNews: pickedNews,
       positions: pState.positions,
       riskPerTradeUsd: cfg.riskPerTradeUsd,
-      maxLeverage: cfg.maxLeverage,
+      maxLeverage: Math.min(cfg.maxLeverage, limits.maxLeverage),
+      maxNotionalUsd: limits.maxSingleOrderUsd,
       availableBalance: pState.availableBalance,
       enablePartialTp: cfg.enablePartialTp,
       rescueMinImpact: cfg.rescueMinImpact,
@@ -98,27 +105,19 @@ export function AiCopilotPanel({
     }
 
     // 异步调用真实 DeepSeek 大模型做语义研判，完成后无缝融合进当前 3 套方案卡
-    const recent = mState.candles.slice(-20);
-    const shortSlice = recent.slice(-5);
-    const avg20 =
-      recent.length > 0 ? recent.reduce((s, c) => s + c.close, 0) / recent.length : lp;
-    const avg5 =
-      shortSlice.length > 0 ? shortSlice.reduce((s, c) => s + c.close, 0) / shortSlice.length : lp;
-    const bidVol = mState.bids.reduce((s, b) => s + b.qty, 0);
-    const askVol = mState.asks.reduce((s, a) => s + a.qty, 0);
-    const bidImbalancePct = Math.round((bidVol / Math.max(bidVol + askVol, 0.0001)) * 100);
-    const curTicker = mState.tickers[sym];
-
+    const quote = mState.tickers[sym];
+    const context = modelMarket({
+      symbol: sym, lastPrice: lp, candles: mState.candles, bids: mState.bids, asks: mState.asks,
+      priceChangePercent: quote.statsTime && Date.now() - quote.statsTime <= 60_000 ? quote.priceChangePercent : undefined,
+      fundingRate: quote.markTime && Date.now() - quote.markTime <= 5_000 ? quote.fundingRate : undefined,
+    });
+    if (!context) {
+      setScanning(false);
+      return;
+    }
     void analyzeWithDeepSeek(
       {
-        symbol: sym,
-        lastPrice: lp,
-        priceChange24hPct: curTicker.priceChangePercent,
-        fundingRate: curTicker.fundingRate,
-        atrSwingPct: baseSuite.atrSwingPct,
-        bidImbalancePct,
-        avg5,
-        avg20,
+        ...context,
         activeNews: pickedNews,
         smartMoney: useSmartMoneyStore.getState().consensus[sym] ?? null,
         symbolPositions: pState.positions.filter((p) => p.symbol === sym),
@@ -131,7 +130,7 @@ export function AiCopilotPanel({
         const latestPaper = usePaperStore.getState();
         const latestCfg = useAutoTraderStore.getState().config;
         const latestPrice = latestMarket.tickers[sym].lastPrice;
-        if (Number.isFinite(latestPrice) && latestPrice > 0) {
+        if (latestMarket.activeSymbol === sym && Number.isFinite(latestPrice) && latestPrice > 0) {
           const llmSuite = generateStrategySuite({
             symbol: sym,
             lastPrice: latestPrice,
@@ -141,7 +140,8 @@ export function AiCopilotPanel({
             activeNews: pickedNews,
             positions: latestPaper.positions,
             riskPerTradeUsd: latestCfg.riskPerTradeUsd,
-            maxLeverage: latestCfg.maxLeverage,
+            maxLeverage: Math.min(latestCfg.maxLeverage, limits.maxLeverage),
+            maxNotionalUsd: limits.maxSingleOrderUsd,
             availableBalance: latestPaper.availableBalance,
             enablePartialTp: latestCfg.enablePartialTp,
             rescueMinImpact: latestCfg.rescueMinImpact,
@@ -155,12 +155,20 @@ export function AiCopilotPanel({
     });
   };
 
-  const hasValidPrice = Number.isFinite(ticker.lastPrice) && ticker.lastPrice > 0;
+  const hasMarket = useMarketStore(s => s.candles.length >= 20 && !!s.bids.length && !!s.asks.length
+    && !!measureAtr(s.candles, s.tickers[s.activeSymbol]?.lastPrice));
+  const hasValidPrice = hasMarket && Number.isFinite(ticker.lastPrice) && ticker.lastPrice > 0;
   const suite = hasValidPrice && result?.symbol === activeSymbol ? result : null;
 
   // 当切换交易对、币安首帧价格到达、左侧选中新快讯、风控参数、DeepSeek 状态或持仓变化时，自动重算多套 AI 方案
   useEffect(() => {
-    if (hasValidPrice) runScan(false);
+    setOrderError('');
+    if (hasValidPrice && analysis) runScan(false);
+    else {
+      setSuite(null);
+      setScanning(false);
+    }
+    return () => { scanSeqRef.current++; };
   }, [
     activeSymbol,
     hasValidPrice,
@@ -169,6 +177,8 @@ export function AiCopilotPanel({
     autoConfig.riskPerTradeUsd,
     autoConfig.enablePartialTp,
     autoConfig.maxLeverage,
+    limits,
+    analysis,
     deepSeekActiveKey,
     deepSeekModel,
   ]);
@@ -194,11 +204,14 @@ export function AiCopilotPanel({
           ? (asks[0]?.price ?? ticker.lastPrice)
           : (bids[0]?.price ?? ticker.lastPrice);
 
-    placeOrder({
+    const submitted = placeOrder({
       symbol: suite.symbol,
       side: activePlan.side,
       type: activePlan.orderType,
-      size: cappedOrderSize(suite.symbol, activePlan.size, execPrice, activePlan.stopLoss, useAutoTraderStore.getState().config.riskPerTradeUsd),
+      size: cappedOrderSize(
+        suite.symbol, Math.min(activePlan.size, limits.maxSingleOrderUsd / execPrice), execPrice,
+        activePlan.stopLoss, useAutoTraderStore.getState().config.riskPerTradeUsd,
+      ),
       leverage: activePlan.leverage,
       executionPrice: execPrice,
       takeProfit: activePlan.takeProfit,
@@ -209,6 +222,7 @@ export function AiCopilotPanel({
       aiReason: `[${activePlan.label}] ${suite.newsUsed ? (suite.newsUsed.titleZh ?? suite.newsUsed.title) : suite.headline}`,
       triggerTitle: suite.newsUsed ? (suite.newsUsed.titleZh ?? suite.newsUsed.title) : suite.headline,
     });
+    setOrderError(submitted.error ?? '');
   };
 
   const isCrisis = suite?.mode === 'CRISIS_RESCUE';
@@ -294,6 +308,8 @@ export function AiCopilotPanel({
         </div>
       )}
 
+      {!suite && <p className="py-3 text-xs text-muted-foreground">{analysis ? '等待当前合约的分钟线、盘口和有效波动数据' : '账户风控已关闭 AI 行情研判'}</p>}
+
       {/* 3 套应对方案切换胶囊 */}
       {suite && (
         <GlassTabs
@@ -355,7 +371,7 @@ export function AiCopilotPanel({
                 )}
               </div>
               <span className="text-[11px] font-medium text-ai font-tabular">
-                置信度 {suite.confidence}%
+                置信度 {suite.confidence} 分
               </span>
             </div>
 
@@ -413,6 +429,7 @@ export function AiCopilotPanel({
               </span>
             </div>
 
+            {orderError && <p role="alert" className="mb-2 text-xs text-sell">{orderError}</p>}
             {/* 执行与刷新按钮 */}
             <div className="flex gap-2">
               <GlassButton size="sm" material="tinted"

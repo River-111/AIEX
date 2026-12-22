@@ -223,7 +223,7 @@ function buildTradeFlows(tradeHistory: TradeRecord[], activePositions: Position[
       if (matched) {
         matched.closeRecord = rec;
         matched.takeProfit = matched.takeProfit ?? rec.takeProfit;
-        matched.stopLoss = matched.stopLoss ?? rec.stopLoss;
+        matched.stopLoss = rec.stopLoss ?? matched.stopLoss;
         matched.leverage = matched.leverage ?? rec.leverage;
         if (!matched.triggerText && rec.triggerTitle) {
           matched.triggerText = rec.triggerTitle;
@@ -259,7 +259,7 @@ function buildTradeFlows(tradeHistory: TradeRecord[], activePositions: Position[
       if (active) {
         flow.activePosition = active;
         flow.takeProfit = flow.takeProfit ?? active.takeProfit;
-        flow.stopLoss = flow.stopLoss ?? active.stopLoss;
+        flow.stopLoss = active.stopLoss ?? flow.stopLoss;
         flow.leverage = flow.leverage ?? active.leverage;
       }
     }
@@ -299,7 +299,8 @@ function buildGraph(
   const isLong = flow.side === 'LONG';
   const sideTone: NodeTone = isLong ? 'buy' : 'sell';
   const closeRec = flow.closeRecord;
-  const outcome = closeRec ? classifyCloseOutcome(closeRec.note) : null;
+  const outcome = closeRec?.managementAction === 'EXIT'
+    ? { kind: 'AI_CLOSE', label: '反转平仓' } : closeRec ? classifyCloseOutcome(closeRec.note) : null;
 
   // 1. 构建终点分支列表（只放真实存在或实际发生的节点）
   interface BranchSpec {
@@ -554,9 +555,11 @@ function buildGraph(
     cursorX += NODE_W + COL_GAP;
   }
 
-  // 4.5 利润守护者：分批落袋 50% + 移动保本止损节点（仅实际触发过才生成）
+  // 4.5 分批成交。转弱减仓不触发保本。
   flow.partialCloseRecords.forEach((rec, idx) => {
     const partialId = `node-partial-${idx}`;
+    const reduced = rec.managementAction === 'REDUCE';
+    const tone = reduced ? 'ai' : 'buy';
     nodes.push({
       id: partialId,
       x: cursorX,
@@ -564,16 +567,17 @@ function buildGraph(
       w: NODE_W,
       h: NODE_H,
       kind: 'tp',
-      badge: '🛡️ 落袋 50% · 已保本',
+      badge: reduced ? '转弱减仓' : '🛡️ 落袋 50% · 已保本',
       title: formatPrice(rec.price, flow.symbol),
       unit: 'USDT',
       subtitle:
         rec.realizedPnl !== undefined
-          ? `已锁盈 ${formatSignedUsd(rec.realizedPnl)} USDT`
+          ? `已实现 ${formatSignedUsd(rec.realizedPnl)} USDT`
           : `落袋 ${Number(rec.size.toFixed(6))}`,
-      meta: rec.stopLoss ? `剩余止损已移至 ${formatPrice(rec.stopLoss, flow.symbol)}` : '剩余仓位已保本',
+      meta: reduced ? `减仓 ${rec.size} · 止损不变`
+        : rec.stopLoss ? `剩余止损已移至 ${formatPrice(rec.stopLoss, flow.symbol)}` : '剩余仓位已保本',
       time: formatTime(rec.timestamp),
-      tone: 'buy',
+      tone,
       tooltip: rec.note,
       hasInput: prevNodeId !== null,
       hasOutput: true,
@@ -584,9 +588,9 @@ function buildGraph(
         id: `edge-${prevNodeId}-${partialId}`,
         from: prevNodeId,
         to: partialId,
-        tone: 'buy',
+        tone,
         style: 'solid',
-        label: '1R 落袋',
+        label: reduced ? '转弱减仓' : '1R 落袋',
       });
     }
 
@@ -900,7 +904,8 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
             const isSelected = flow.id === activeFlow.id;
             const isLong = flow.side === 'LONG';
             const closeRec = flow.closeRecord;
-            const isProfit = (closeRec?.realizedPnl ?? 0) >= 0;
+            const net = flow.partialCloseRecords.reduce((sum, r) => sum + (r.realizedPnl ?? 0), closeRec?.realizedPnl ?? 0);
+            const isProfit = net >= 0;
 
             return (
               <button
@@ -936,7 +941,7 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
                         isProfit ? 'text-buy' : 'text-sell'
                       )}
                     >
-                      {formatSignedUsd(closeRec.realizedPnl)}
+                      {formatSignedUsd(net)}
                     </span>
                   ) : flow.activePosition ? (
                     <span className="inline-flex items-center gap-1 text-[9px] text-ai">

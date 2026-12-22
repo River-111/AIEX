@@ -3,6 +3,9 @@ import type { SymbolCode } from '@/shared/binance/types';
 import { formatPrice, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
 import { calcOrderMargin, calcPositionMetrics, calcPositionSettlement, usePaperStore } from '@/shared/paper-engine/paperStore';
 import { usePositionSelection } from '@/shared/paper-engine/positionSelection';
+import { getDecisionSnapshot } from '@/shared/binance/decisionSnapshot';
+import { modelMarket } from './signalSnapshot';
+import { quickPrice, type QuickOrder } from './quickOrder';
 import { useAutoTraderStore } from './autoTraderStore';
 
 const symbolAliases: Record<SymbolCode, RegExp> = {
@@ -12,7 +15,10 @@ const symbolAliases: Record<SymbolCode, RegExp> = {
 };
 
 function mentionedSymbols(question: string): SymbolCode[] {
-  return (Object.keys(symbolAliases) as SymbolCode[]).filter((symbol) => symbolAliases[symbol].test(question));
+  const aliases = Object.keys(symbolAliases).filter(symbol => symbolAliases[symbol].test(question));
+  const tokens = question.toUpperCase().match(/[A-Z0-9_]+/g) ?? [];
+  const contracts = useMarketStore.getState().contracts;
+  return [...new Set([...aliases,...tokens.map(t=>t.endsWith('USDT') ? t : t+'USDT').filter(t=>contracts.includes(t))])];
 }
 
 function timestampText(timestamp: number) {
@@ -23,12 +29,12 @@ function timestampText(timestamp: number) {
 const trimNote = (note?: string) => note?.slice(0, 320);
 const roundUsd = (value: number) => Number(value.toFixed(2));
 
-export function makeTradeAssistantSnapshot(question: string) {
+export function makeTradeAssistantSnapshot(question: string, focus?: string) {
   const paper = usePaperStore.getState();
   const market = useMarketStore.getState();
   const selection = usePositionSelection.getState().selected;
   const selectedPosition = paper.positions.find((position) => position.id === selection?.id);
-  const mentioned = mentionedSymbols(question);
+  const mentioned = focus ? [focus] : mentionedSymbols(question);
   const holdings = paper.positions.map((position) => {
     const ticker = market.tickers[position.symbol];
     const price = [ticker?.lastPrice, ticker?.markPrice].find((p) => Number.isFinite(p) && p > 0);
@@ -67,6 +73,8 @@ export function makeTradeAssistantSnapshot(question: string) {
     note: trimNote(fill.note),
     evidence: fill.aiDecision && {
       ...fill.aiDecision,
+      // Full evidence stays local. Avoid sending dozens of historical market snapshots.
+      trace: undefined,
       directionEvidence: (fill.aiDecision.directionEvidence ?? []).slice(0, 4).map((line) => trimNote(line)),
       invalidation: trimNote(fill.aiDecision.invalidation),
     },
@@ -106,8 +114,32 @@ export function makeTradeAssistantSnapshot(question: string) {
     recentFills,
     autoTradingRunning: autoTrader.running,
     riskProfile: autoTrader.config.riskProfile,
+    dynamicManagement: autoTrader.config.dynamicManagement,
+    lastAutoDecision: autoTrader.lastDecision,
     riskBudgetUsd: autoTrader.config.riskPerTradeUsd,
   };
+}
+
+export async function reviewDraft(order:QuickOrder) {
+  const {symbol,side} = order;
+  const data = await getDecisionSnapshot(symbol);
+  const indicators = data && modelMarket(data);
+  const ticker = useMarketStore.getState().tickers[symbol];
+  const price = data?.lastPrice ?? quickPrice(symbol,ticker);
+  const snapshot = makeTradeAssistantSnapshot('',symbol);
+  const direction = side==='LONG'?'多':'空';
+  const title = symbol+' '+(order.reduction?'减持':'开')+direction+'仓';
+  const fallback = !price ? title+'暂无新鲜报价，建议等待行情恢复后再核对。草案未提交。'
+    : title+'，快照价 '+formatPrice(price,symbol)+' USDT。'+(indicators
+      ? '近 5 / 20 根一分钟均价分别为 '+formatPrice(indicators.avg5,symbol)+' / '+formatPrice(indicators.avg20,symbol)+
+        '，前十档买量占 '+indicators.bidImbalancePct+'%。'
+      : '盘口或短周期走势暂不完整。')+'草案未提交，确认前请核对最新价和风险。';
+  return {fallback, context:{
+    ...snapshot,
+    trackedPrices:[{symbol,lastPrice:price,tradeTime:timestampText(data?.tradeTime ?? ticker?.tradeTime ?? NaN)}],
+    pendingDraft:order,
+    minuteMarket:indicators,
+  }};
 }
 
 export function localTradeAssistantReply(

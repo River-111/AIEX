@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useMarketStore } from '@/shared/binance/marketStore';
-import { calcOrderMargin, calcPositionMetrics, usePaperStore } from '@/shared/paper-engine/paperStore';
+import { calcOrderMargin, calcPositionMetrics, subAccountCash, usePaperStore } from '@/shared/paper-engine/paperStore';
 import { EquityPnlPopover } from './EquityPnlPopover';
 
 export function MarketHeader({ compact = false }: { compact?: boolean }) {
   const availableBalance = usePaperStore((s) => s.availableBalance);
+  const reservedCash = usePaperStore(subAccountCash);
   const positions = usePaperStore((s) => s.positions);
   const openOrders = usePaperStore((s) => s.openOrders);
 
@@ -21,12 +22,13 @@ export function MarketHeader({ compact = false }: { compact?: boolean }) {
   );
   const totalMargin = positions.reduce((acc, pos) => acc + pos.margin, 0);
   const frozenOrderMargin = openOrders.reduce((acc, order) => acc + calcOrderMargin(order), 0);
-  const totalEquity = availableBalance + totalMargin + frozenOrderMargin + totalUnrealizedPnl;
+  const totalEquity = availableBalance + reservedCash + totalMargin + frozenOrderMargin + totalUnrealizedPnl;
 
   return (
     <div className="flex shrink-0 items-center font-tabular whitespace-nowrap">
       <EquityPnlPopover
         compact={compact}
+        hasPositions={positions.length > 0}
         totalEquity={totalEquity}
         frozenOrderMargin={frozenOrderMargin}
         totalUnrealizedPnl={totalUnrealizedPnl}

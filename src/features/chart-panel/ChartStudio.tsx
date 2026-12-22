@@ -148,7 +148,7 @@ function ChartScene({quote,workspace,colors,active,style,setStyle,options,draw,c
         {active && <MainPlot {...{symbol,interval,style,active,colors,bars,replay,handled}}
           workspace={workspace.id} enabled={options.enabled} flowRef={flow} command={drawingReady?command:undefined}
           remove={id=>configure({enabled:options.enabled.filter(value=>value!==id)})}/>}
-        {active && !bars.length && (live.event === 'loading' || live.event === 'syncing') && <PanelSkeleton shape="chart" label="正在加载 K 线" className="absolute inset-0 z-[9] bg-card pl-10" />}
+        {active && !bars.length && live.event === 'loading' && <PanelSkeleton shape="chart" label="正在加载 K 线" className="absolute inset-0 z-[9] bg-card pl-10" />}
         {(message || !!hint || !drawingReady) && <div role="status" className="absolute right-3 bottom-8 z-10 flex max-w-[80%] items-center gap-2 rounded-lg border border-border bg-popover/95 px-2 py-1 text-xs text-muted-foreground">
           {hint?'至少需要 10 根已收盘 K 线':message||'绘图等待历史数据'}
           {message && <button className="flex items-center gap-1 text-ai" onClick={live.retry}><RotateCcw size={12}/>重试</button>}

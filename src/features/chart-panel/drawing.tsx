@@ -419,6 +419,40 @@ function DrawingSession({ chart, series, symbol, interval, bars, scope, replay, 
   const visibleItems = hidden || !latest ? [] : items.filter(item =>
     !item.hidden && draft?.id!==item.id && (!replay || !item.through || item.through<=latest.time));
   if (draft) visibleItems.push(draft);
+  const [rrHint, setRrHint] = useState<{ ratio: string; y: number }>();
+  const showRatios = !tool && !draft && visibleItems.some(item =>
+    item.shape === 'longPos' || item.shape === 'shortPos');
+  useEffect(() => {
+    const svg = svgRef.current;
+    const chartArea = panel.current?.parentElement;
+    if (!showRatios || !svg || !chartArea) return;
+    // 在图表容器上观察指针，保持未选中的 SVG 标签透传拖动和滚轮事件。
+    const clear = () => setRrHint(undefined);
+    const hover = (event: PointerEvent) => {
+      if (event.buttons || event.pointerType === 'touch') return clear();
+      for (const label of svg.querySelectorAll<SVGGElement>('[data-rr]')) {
+        const rect = label.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) continue;
+        const ratio = label.dataset.rr!;
+        const y = rect.top - svg.getBoundingClientRect().top;
+        setRrHint(prev => prev?.ratio === ratio && prev.y === y ? prev : { ratio, y });
+        return;
+      }
+      clear();
+    };
+    chartArea.addEventListener('pointermove', hover, true);
+    chartArea.addEventListener('pointerleave', clear);
+    chartArea.addEventListener('pointerdown', clear, true);
+    chartArea.addEventListener('wheel', clear, true);
+    return () => {
+      chartArea.removeEventListener('pointermove', hover, true);
+      chartArea.removeEventListener('pointerleave', clear);
+      chartArea.removeEventListener('pointerdown', clear, true);
+      chartArea.removeEventListener('wheel', clear, true);
+      clear();
+    };
+  }, [showRatios]);
   const labelClipId = useId();
   const horizontalItems = visibleItems.flatMap(item => {
     if (item.shape !== 'horizontal') return [];
@@ -446,6 +480,14 @@ function DrawingSession({ chart, series, symbol, interval, bars, scope, replay, 
         bars={bars} project={project} points={item.anchors.map(project)}
         horizontalLabelY={labelCenters.get(item.id)} horizontalLineClip={lineClip}/>)}
     </svg>
+    {showRatios && rrHint && <div role="status"
+      className={cn('font-tabular pointer-events-none absolute left-1/2 z-30 w-max max-w-full -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-2 text-foreground shadow-lg',
+        rrHint.y >= 72 && '-translate-y-full')}
+      style={{ top: rrHint.y >= 72 ? rrHint.y - 6 : rrHint.y + 26 }}>
+      {rrHint.ratio === '—' ? '止损价与入场价相同，无法计算盈亏比' : (
+        <>盈亏比 R:R · 每承担 1 元风险，达到止盈价可赚约 <strong className="text-buy">{rrHint.ratio}</strong> 元（未计手续费）</>
+      )}
+    </div>}
     <div role="toolbar" aria-label="绘图工具" aria-orientation="vertical"
       onPointerOver={e=>{if(e.pointerType!=='touch') showToolName(e.target);}}
       onFocus={e=>{if(e.target.matches(':focus-visible')) showToolName(e.target);}}

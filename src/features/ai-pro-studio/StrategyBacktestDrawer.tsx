@@ -358,7 +358,7 @@ export function StrategyBacktestDrawer({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
+    <div className="flex min-h-full flex-col rounded-xl border border-border bg-card">
       {/* 顶部自定义回测参数条 */}
       <div className="border-b border-border bg-muted/20 px-4 py-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -404,7 +404,7 @@ export function StrategyBacktestDrawer({
                     className={cn(
                       'rounded-md px-2 py-1 text-[11px] transition-colors cursor-pointer',
                       rangeDays === p.days
-                        ? 'bg-ai/15 font-medium text-ai'
+                        ? 'bg-secondary font-medium text-foreground'
                         : 'text-muted-foreground hover:text-foreground'
                     )}
                   >
@@ -453,7 +453,7 @@ export function StrategyBacktestDrawer({
               type="button"
               onClick={() => void handleRun()}
               disabled={running}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-ai px-3.5 py-1.5 text-xs font-semibold text-ai-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               {running ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -480,7 +480,7 @@ export function StrategyBacktestDrawer({
             <button
               type="button"
               onClick={() => void handleRun()}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-ai px-4 py-1.5 text-xs font-semibold text-ai-foreground hover:opacity-90 cursor-pointer"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" />
               立即运行历史回测
@@ -489,7 +489,7 @@ export function StrategyBacktestDrawer({
         ) : (
           <>
             {/* 6 大核心指标卡 */}
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6 font-tabular">
+            <div className="grid grid-cols-2 gap-2.5 @[560px]/studio:grid-cols-3 @[920px]/studio:grid-cols-6 font-tabular">
               <div className="rounded-lg border border-border bg-muted/20 p-2.5">
                 <div className="text-[11px] text-muted-foreground">策略净收益率</div>
                 <div
@@ -610,7 +610,7 @@ export function StrategyBacktestDrawer({
 
             {/* 多空拆分 & 极端统计 */}
             {detail && (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 font-tabular">
+              <div className="grid grid-cols-1 gap-3 @[720px]/studio:grid-cols-2 font-tabular">
                 <div className="rounded-xl border border-border bg-muted/20 p-3 text-xs">
                   <div className="mb-2 font-semibold text-foreground">多空方向拆分表现</div>
                   <div className="grid grid-cols-2 gap-2.5">

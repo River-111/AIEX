@@ -5,6 +5,8 @@ import type { CandleBar } from '@/shared/binance/types';
 import { useThemeStore } from '@/shared/theme/themeStore';
 import { cn } from '@/shared/lib/cn';
 import { quotePrice } from './quotePrice';
+import { DepthTimeline } from './DepthTimeline';
+import type { Snapshot } from './depthHistory';
 import { watchSamples, type SampleKind } from './heatSession';
 import { bucketSamples, liquidationHeat, type Sample } from './heatModel';
 import { heatPalette, paintFrame, type LayerFrame, type HitBox } from './heatDraw';
@@ -20,12 +22,12 @@ interface Props {
   replay: boolean;
 }
 
-const empty = { data: [] as Sample[], stale: false };
+const empty = { data: [] as Sample[], stale: false, history: [] as Snapshot[] };
 function useSamples(symbol: string, interval: BinanceChartInterval, kind: SampleKind, enabled: boolean) {
   const [samples,set] = useState(empty);
   useLayoutEffect(() => {
     if (!enabled) { set(empty); return; }
-    return watchSamples(symbol, interval, kind, (data,stale) => set({ data, stale }));
+    return watchSamples(symbol, interval, kind, (data,stale,history) => set({ data, stale, history }));
   }, [enabled,symbol,interval,kind]);
   return enabled ? samples : empty;
 }
@@ -237,5 +239,8 @@ export function HeatLayer({chart,series,bars,enabled,symbol,interval,replay}: Pr
   },[chart,series]);
   useLayoutEffect(()=>{ latest.current=frame; redraw.current?.(); },[frame]);
   useLayoutEffect(()=>set(undefined),[symbol,interval,replay,heatOn,profile,depthOn,footprintOn]);
-  return cursor ? <Readout cursor={cursor} symbol={symbol} interval={interval} frame={frame}/> : null;
+  return <>
+    {cursor && <Readout cursor={cursor} symbol={symbol} interval={interval} frame={frame}/>}
+    {depthOn && !replay && <DepthTimeline key={symbol} symbol={symbol} books={depth.history} stale={depth.stale}/>}
+  </>;
 }

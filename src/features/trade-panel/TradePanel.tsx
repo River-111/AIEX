@@ -3,12 +3,14 @@ import { GlassButton, GlassTabs, GlassButtonGroup, GlassButtonGroupItem } from '
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, SlidersHorizontal } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useAiProStore } from '@/shared/ai-pro/aiProStore';
+import { sizeDigits } from '@/shared/binance/contracts';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { cn, formatPrice, formatUsd } from '@/shared/lib/cn';
 import { springGentle, springSnappy } from '@/shared/motion/presets';
 import { type OrderType, usePaperStore } from '@/shared/paper-engine/paperStore';
 
-const LEVERAGE_PRESETS = [5, 10, 20, 50, 100];
+const LEVERAGE_PRESETS = [1, 3, 5, 10, 15];
 const SIZE_PCTS = [0.25, 0.5, 0.75, 1];
 const EXPANDED_STORAGE_KEY = 'ai-futures-trade-panel-expanded';
 
@@ -24,13 +26,20 @@ export function TradePanel({
   const asks = useMarketStore((s) => s.asks);
   const bids = useMarketStore((s) => s.bids);
 
-  const availableBalance = usePaperStore((s) => s.availableBalance);
+  const { maxLeverage, maxSingleOrderUsd } = useAiProStore(s => s.guardrails);
+  const subAccounts = usePaperStore(s => s.subAccounts);
+  const [account, setAccount] = useState('');
+  const sub = subAccounts.find(a => a.id === account);
+  const parentCash = usePaperStore(s => s.availableBalance);
+  const availableBalance = sub?.balanceUsd ?? parentCash;
   const placeOrder = usePaperStore((s) => s.placeOrder);
 
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
-  const [leverage, setLeverage] = useState<number>(10);
+  const [requestedLeverage, setLeverage] = useState(10);
+  const leverage = Math.min(requestedLeverage, maxLeverage);
+  const leverages = [...LEVERAGE_PRESETS.filter(value => value < maxLeverage), maxLeverage];
   const [limitPrice, setLimitPrice] = useState<string>('');
-  const [sizeInput, setSizeInput] = useState<string>('0.1');
+  const [sizeInput, setSizeInput] = useState<string>();
   const [showTpSl, setShowTpSl] = useState<boolean>(false);
   const [takeProfit, setTakeProfit] = useState<string>('');
   const [stopLoss, setStopLoss] = useState<string>('');
@@ -48,28 +57,39 @@ export function TradePanel({
     });
   };
 
+  const decimals = sizeDigits(activeSymbol) ?? (activeSymbol === 'BTCUSDT' ? 3 : activeSymbol === 'ETHUSDT' ? 2 : 1);
+  const scale = 10 ** decimals;
+  const marketPrice = Math.max(ticker.lastPrice || 0, asks[0]?.price || 0, bids[0]?.price || 0);
+
   // 切换交易对时同步默认委托价与默认数量
   useEffect(() => {
     if (draftSymbol.current === activeSymbol) return;
     draftSymbol.current = activeSymbol;
     setLimitPrice(Number.isFinite(ticker.lastPrice) ? String(ticker.lastPrice) : '');
-    setSizeInput(activeSymbol === 'BTCUSDT' ? '0.1' : activeSymbol === 'ETHUSDT' ? '1.5' : '20');
+    setSizeInput(undefined);
     setTakeProfit('');
     setStopLoss('');
     setErrorMsg('');
   }, [activeSymbol]);
 
+  // 仅首笔有效行情填入默认数量，后续价格更新不覆盖手动输入或清空操作。
+  useEffect(() => {
+    if (sizeInput !== undefined || !(marketPrice > 0)) return;
+    const preset = activeSymbol === 'BTCUSDT' ? 0.1 : activeSymbol === 'ETHUSDT' ? 1.5 : 20;
+    const capped = Math.floor(maxSingleOrderUsd * 0.99 / marketPrice * scale) / scale;
+    setSizeInput(String(Math.min(preset, capped) || ''));
+  }, [sizeInput, marketPrice, activeSymbol, maxSingleOrderUsd, scale]);
+
   const refPrice = orderType === 'MARKET' ? ticker.lastPrice : parseFloat(limitPrice) || ticker.lastPrice;
-  const parsedSize = parseFloat(sizeInput) || 0;
+  const parsedSize = parseFloat(sizeInput ?? '') || 0;
   const estimatedMargin = refPrice > 0 && parsedSize > 0 ? (refPrice * parsedSize) / leverage : 0;
 
   const handleQuickPct = (pct: number) => {
-    if (refPrice <= 0) return;
+    if (!(refPrice > 0)) return;
     // 预留 1% 缓冲防止价格轻微波动导致保证金不足
-    const maxNotional = availableBalance * leverage * pct * 0.99;
-    const calcSize = maxNotional / refPrice;
-    const decimals = activeSymbol === 'BTCUSDT' ? 3 : activeSymbol === 'ETHUSDT' ? 2 : 1;
-    setSizeInput(calcSize.toFixed(decimals));
+    const maxNotional = Math.min(availableBalance * leverage, maxSingleOrderUsd) * 0.99 * pct;
+    const calcSize = maxNotional / (orderType === 'MARKET' ? marketPrice : refPrice);
+    setSizeInput(String(Math.floor(calcSize * scale) / scale));
   };
 
   const handleSubmit = (side: 'LONG' | 'SHORT') => {
@@ -93,6 +113,7 @@ export function TradePanel({
       takeProfit: tp,
       stopLoss: sl,
       source: 'MANUAL',
+      subAccountId: account || undefined,
     });
 
     if (!res.ok && res.error) {
@@ -165,19 +186,27 @@ export function TradePanel({
         className="overflow-hidden"
       >
       <div className="pt-3">
+      {subAccounts.length > 0 && <label className="mb-3 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+        交易账户
+        <select className="min-w-0 flex-1 rounded-md border border-border bg-secondary px-2 py-1 text-foreground"
+          value={account} onChange={event => { setAccount(event.target.value); setErrorMsg(''); }}>
+          <option value="">AI 交易账户</option>
+          {subAccounts.map(a => <option key={a.id} value={a.id} disabled={!a.allowFutures}>{a.name}</option>)}
+        </select>
+      </label>}
       {/* 杠杆选择条 */}
       <div className="mb-3">
         <div className="mb-1.5 flex items-center justify-between text-xs">
           <span className="flex items-center gap-1 text-muted-foreground">
             <SlidersHorizontal className="h-3 w-3" /> 杠杆倍数
           </span>
-          <span className="font-semibold text-warning font-tabular">{leverage}x 全仓</span>
+          <span className="font-semibold text-warning font-tabular">{leverage}x 逐仓模拟</span>
         </div>
         <GlassTabs
           size="sm"
           aria-label="杠杆倍数"
           value={String(leverage)}
-          options={LEVERAGE_PRESETS.map(value => ({ value: String(value), label: `${value}x` }))}
+          options={leverages.map(value => ({ value: String(value), label: `${value}x` }))}
           onValueChange={value => setLeverage(Number(value))}
           className="w-full [&_button]:flex-1 [&_button]:px-1"
           highlightClassName="bg-warning/25"
@@ -228,11 +257,12 @@ export function TradePanel({
           type="number"
           step="any"
           aria-label="委托数量"
-          value={sizeInput}
+          value={sizeInput ?? ''}
           onValueChange={setSizeInput}
           className="min-w-0 w-full!"
           inputClassName="font-tabular text-foreground"
         />
+        <div className="mt-1.5 text-[11px] text-muted-foreground font-tabular">单笔名义上限 {formatUsd(maxSingleOrderUsd)} USDT</div>
         <GlassButtonGroup size="sm" aria-label="快捷下单比例" className="mt-1.5 w-full">
           {SIZE_PCTS.map(pct => (
             <GlassButtonGroupItem key={pct} className="min-w-0 flex-1 px-1!" onClick={() => handleQuickPct(pct)}>

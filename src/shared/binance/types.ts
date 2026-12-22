@@ -27,6 +27,10 @@ export interface MarketTrade {
 
 export interface SymbolTicker {
   symbol: SymbolCode;
+  /** Exchange timestamps in milliseconds. An uninitialized ticker has none. */
+  tradeTime?: number;
+  markTime?: number;
+  statsTime?: number;
   lastPrice: number;
   markPrice: number;
   priceChangePercent: number;

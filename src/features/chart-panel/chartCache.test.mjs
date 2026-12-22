@@ -46,18 +46,15 @@ test('429 stops proxy fallback and survives reload until Retry-After', async () 
   assert.deepEqual(await next.fetchBinancePublicJson('/test'), [42]);
 });
 
-test('history loads during trade recovery, then reload cache is chart-only', async t => {
+test('live history loads without trade recovery, then reload cache is chart-only', async t => {
   const tab = browser();
   const api = tab.load(async () => Response.json([[60000,1,2,1,2,5],[120000,2,3,2,3,6]]));
   api.setFeedConnected(true);
   let view;
   const draw = (bars,event) => { view = [bars.length,event]; };
   const stop = api.subscribeChartCandles('UNIUSDT','1m',draw);
-  api.setTradeSync('UNIUSDT','syncing');
   await setImmediate();
-  assert.deepEqual(view, [2,'syncing']);
-  api.setTradeSync('UNIUSDT','ready');
-  await setImmediate();
+  assert.deepEqual(view, [2,'snapshot']);
   stop();
   const reload = tab.load(async () => new Response(null,{status:429}));
   t.after(reload.subscribeChartCandles('UNIUSDT','1m',draw));

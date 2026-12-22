@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { type OrderSide, usePaperStore } from '@/shared/paper-engine/paperStore';
 import { useAiProStore } from './aiProStore';
@@ -28,7 +28,7 @@ export function executeDeploymentSignal(
     return { ok: false, error: '此实例没有有效的模拟授权，请重新审批' };
   }
   if (!forcedSide || !aiState.permissions.allowFuturesTrading || !aiState.permissions.futuresConfirmed ||
-      !aiState.subAccounts.some((a) => a.id === dep.subAccountId && a.allowFutures) ||
+      !usePaperStore.getState().subAccounts.some((a) => a.id === dep.subAccountId && a.allowFutures) ||
       !aiState.guardrails.symbolWhitelist.includes(dep.symbol) ||
       dep.maxLeverage > aiState.guardrails.maxLeverage ||
       currentDayPnl(dep) <= -Math.min(dep.maxDailyLossUsd, aiState.guardrails.maxDailyLossUsd)) {
@@ -71,8 +71,9 @@ export function executeDeploymentSignal(
     stopLoss,
     source: 'AI_AGENT',
     deploymentId: dep.id,
+    subAccountId: dep.subAccountId,
     strategyName: dep.strategyName,
-    aiReason: `[AI 策略 · 模拟盘] ${dep.strategyName} (${dep.strategyVersion}) · SL ${stopLoss} / TP ${takeProfit}`,
+    aiReason: `[AI 策略 · ${dep.liveRehearsal ? '实盘演练（模拟资金）' : '模拟盘'}] ${dep.strategyName} (${dep.strategyVersion}) · SL ${stopLoss} / TP ${takeProfit}`,
     triggerTitle: paperSignalAt ? `EMA 收盘交叉 · ${new Date(paperSignalAt).toLocaleString()}` : '人工触发 · 并非策略信号',
   });
 
@@ -100,10 +101,9 @@ export function closeDeploymentPositions(deploymentId: string, reason?: string):
 
   const matchedPositions = paper.positions.filter((p) => p.deploymentId === deploymentId);
   matchedPositions.forEach((pos) => {
-    const px = tickers[pos.symbol]?.lastPrice || pos.entryPrice;
-    paper.closePosition(
+    paper.requestClose(
       pos.id,
-      px,
+      tickers[pos.symbol]?.lastPrice,
       reason ?? `AI 策略手动平仓 · ${dep?.strategyName ?? deploymentId}`
     );
   });
@@ -111,41 +111,9 @@ export function closeDeploymentPositions(deploymentId: string, reason?: string):
   return matchedPositions.length;
 }
 
-/**
- * 顶层常驻 Hook：
- * 1) 监听交易台 paperStore 成交记录，将 AI 策略持仓的止盈/止损/手动平仓净盈亏实时同步回策略与子账户
- * 2) 定时巡检 RUNNING 状态的 AI 策略，在无持仓且未熔断时按实时盘面自动执行开仓
- */
+/** 常驻巡检已授权的模拟策略。资金与平仓流水由共享账户处理。 */
 export function useAiProRunner() {
-  const syncedTradeIdsRef = useRef<Set<string>>(new Set());
-
   useEffect(() => {
-    // 初始化已存在的历史成交 ID，避免重复结算
-    usePaperStore.getState().tradeHistory.forEach((t) => syncedTradeIdsRef.current.add(t.id));
-
-    const unsubscribe = usePaperStore.subscribe((state) => {
-      for (const trd of state.tradeHistory) {
-        if (syncedTradeIdsRef.current.has(trd.id)) continue;
-        syncedTradeIdsRef.current.add(trd.id);
-
-        const isClose =
-          trd.action === 'CLOSE_LONG' ||
-          trd.action === 'CLOSE_SHORT' ||
-          trd.action === 'PARTIAL_CLOSE_LONG' ||
-          trd.action === 'PARTIAL_CLOSE_SHORT';
-
-        if (isClose && trd.deploymentId && typeof trd.realizedPnl === 'number') {
-          useAiProStore
-            .getState()
-            .recordDeploymentRealizedPnl(
-              trd.deploymentId,
-              trd.realizedPnl,
-              `策略平仓结算：${trd.strategyName ?? trd.symbol} (${trd.note ?? trd.action})`
-            );
-        }
-      }
-    });
-
     let busy = false;
     const controller = new AbortController();
     async function tick() {
@@ -186,7 +154,6 @@ export function useAiProRunner() {
 
     return () => {
       controller.abort();
-      unsubscribe();
       window.clearInterval(timer);
     };
   }, []);

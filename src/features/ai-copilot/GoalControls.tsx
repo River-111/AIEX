@@ -4,6 +4,8 @@ import { motion, useReducedMotion } from 'motion/react';
 import { springSnappy } from '@/shared/motion/presets';
 import { cn } from '@/shared/lib/cn';
 import { usePaperStore } from '@/shared/paper-engine/paperStore';
+import { ADAPTIVE_PROFILES, entryPreview, type EntryPreview } from './adaptiveDecision';
+import { getActiveMacroWindow } from './autoTraderEngine';
 import { useAutoTraderStore } from './autoTraderStore';
 import { goalStatus, validGoal, type TradingGoal } from './tradingGoal';
 
@@ -43,7 +45,7 @@ export function GoalEditor({ goal, onDone, assistant = false, expires }: {
         </label>)}
       </div>
       <p className="text-muted-foreground">按本地当天全部 AI 已实现净盈亏计算，含启动前成交。达标、触限或午夜停止，撤销目标挂单，保留持仓。止损可能因跳价超额。</p>
-      {valid && <p className="font-tabular">今日净收益 {status.net.toFixed(2)} U · 生效亏损上限 {status.cap} U · 当前单笔可用 {status.budget} U</p>}
+      {valid && <p className="font-tabular">今日净收益 {status.net.toFixed(2)} U · 生效亏损上限 {status.cap} U · 档位单笔上限 {entryPreview(config, status, !!getActiveMacroWindow()).budget} U</p>}
       {running && <p className="text-warning">确认后将替换正在运行的计划，撤销原目标挂单。</p>}
       {error && <p role="status" className="text-warning">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -55,7 +57,8 @@ export function GoalEditor({ goal, onDone, assistant = false, expires }: {
   );
 }
 
-export function GoalControls({ status, editing, edit, onSettings }: {
+export function GoalControls({ limits, status, editing, edit, onSettings }: {
+  limits: EntryPreview;
   onSettings: () => void;
   status: ReturnType<typeof goalStatus>; editing: boolean; edit: (value: boolean) => void;
 }) {
@@ -65,11 +68,11 @@ export function GoalControls({ status, editing, edit, onSettings }: {
   const goal = useAutoTraderStore(s => s.goal);
   const config = useAutoTraderStore(s => s.config);
   useEffect(() => { edit(false); }, [running, enabled, goal, edit]);
-  const profile = { LOW: '稳健', MEDIUM: '均衡', HIGH: '激进' }[config.riskProfile];
+  const profile = ADAPTIVE_PROFILES[config.riskProfile];
+  const threshold = limits.minConfidence;
   const progress = Math.min(100, Math.max(0, status.net / goal.profit * 100));
-  const plan = status.reason || (!running ? '未运行' : !Number.isFinite(status.reserved) ? 'AI 仓位或挂单缺少止损，暂停开仓'
-    : !status.budget ? '风险额度已占用，等待释放' : !config.enableMacroHunter && !config.enableTechScanner
-      ? '请开启新闻或 K 线巡航' : '等待符合条件的信号');
+  const plan = limits.note || (!config.enableMacroHunter && !config.enableTechScanner
+    ? '请开启新闻或 K 线巡航' : '等待符合条件的信号');
   function switchMode(goalMode: boolean) {
     if (goalMode === enabled) return;
     if (running && !window.confirm('切换模式会先停止自动交易并撤销目标挂单，已有持仓保留。继续切换？')) return;
@@ -104,7 +107,7 @@ export function GoalControls({ status, editing, edit, onSettings }: {
       </div>
       <button type="button" title="自动交易参数" aria-label="自动交易参数" onClick={onSettings}
         className="font-tabular flex h-8 cursor-pointer items-center justify-end gap-1.5 rounded-lg px-1 text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-ring">
-        <span className="whitespace-nowrap @max-[270px]:hidden">{profile}<span className="@max-[342px]:hidden"> · 置信度 ≥ {config.minConfidence}%</span></span>
+        <span className="whitespace-nowrap @max-[270px]:hidden">{profile.label}<span className="@max-[342px]:hidden"> · 置信度 ≥ {threshold}%</span></span>
         <SlidersHorizontal aria-hidden className="size-3.5 text-foreground/85" />
       </button>
     </div>
@@ -129,9 +132,9 @@ export function GoalControls({ status, editing, edit, onSettings }: {
           <motion.div className="h-full rounded-full bg-ai" initial={false} animate={{ width: progress + '%' }} />
         </div>
         <div className="flex flex-wrap justify-between gap-1 text-muted-foreground">
-          <span>还差 {Math.max(0, goal.profit - status.net).toFixed(2)} U</span><span>单笔可用 {status.budget} U</span>
+          <span>还差 {Math.max(0, goal.profit - status.net).toFixed(2)} U</span><span>单笔预算上限 {limits.budget} U</span>
         </div>
-        {(running || status.reason) && <p className={status.reason ? 'text-warning' : 'text-ai'}>{plan}</p>}
+        {(running || limits.note) && <p className={limits.note ? 'text-warning' : 'text-ai'}>{plan}</p>}
         <p className="text-[10px] leading-relaxed text-muted-foreground">按今日全部 AI 已实现盈亏计算。达标、触限或午夜停止，撤销目标挂单，保留持仓。跳价可能使亏损超出上限。</p>
       </div>)}
   </div>;

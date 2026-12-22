@@ -17,8 +17,8 @@ import {
   closeDeploymentPositions,
   executeDeploymentSignal,
 } from '@/shared/ai-pro/aiProExecution';
-import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
-import type { AiStrategy, DeployMode, DeploymentStatus } from '@/shared/ai-pro/types';
+import { useAiProStore } from '@/shared/ai-pro/aiProStore';
+import type { AiStrategy, DeployMode, DeploymentStatus, StrategyDeployment } from '@/shared/ai-pro/types';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { openDesk } from '@/shared/layout/deskNavigation';
 import { cn, formatPrice, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
@@ -31,9 +31,10 @@ interface MyStrategiesViewProps {
 }
 
 export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewProps) {
+  const quota = useAiProStore(s => s.guardrails.maxConcurrentStrategies);
   const strategies = useAiProStore((s) => s.strategies);
   const deployments = useAiProStore((s) => s.deployments);
-  const subAccounts = useAiProStore((s) => s.subAccounts);
+  const subAccounts = usePaperStore((s) => s.subAccounts);
   const killSwitchActive = useAiProStore((s) => s.killSwitchActive);
   const pauseDeployment = useAiProStore((s) => s.pauseDeployment);
   const resumeDeployment = useAiProStore((s) => s.resumeDeployment);
@@ -47,17 +48,19 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
 
   const [activeTab, setActiveTab] = useState<'DEPLOYED' | 'DRAFTS'>('DEPLOYED');
   const [statusFilter, setStatusFilter] = useState<'ALL' | DeploymentStatus>('ALL');
-  const [modeFilter, setModeFilter] = useState<'ALL' | DeployMode>('ALL');
+  const [modeFilter, setModeFilter] = useState<'ALL' | 'TRIAL' | DeployMode>('ALL');
   const [actionError, setActionError] = useState<string | null>(null);
-  const [promoteStrategy, setPromoteStrategy] = useState<AiStrategy | null>(null);
+  const [promoteStrategy, setPromoteStrategy] = useState<{ strategy: AiStrategy; source: StrategyDeployment } | null>(null);
+  const [checking, setChecking] = useState<string>();
+  const [manageLive, setManageLive] = useState(false);
 
   const activeDeployments = deployments.filter((d) => d.status !== 'DEACTIVATED');
   const draftStrategies = strategies
     .filter((s) => !deployments.some((d) => d.strategyId === s.id && d.status !== 'DEACTIVATED'))
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const runningCount = deployments.filter((d) => d.status === 'RUNNING').length;
-  const liveCount = activeDeployments.filter((d) => d.mode === 'LIVE').length;
-  const paperCount = activeDeployments.filter((d) => d.mode === 'PAPER').length;
+  const trialCount = activeDeployments.filter(d => d.liveRehearsal).length;
+  const paperCount = activeDeployments.filter((d) => d.mode === 'PAPER' && !d.liveRehearsal).length;
   const totalBudget = activeDeployments.reduce((acc, d) => acc + d.budgetUsd, 0);
   const totalRealizedPnl = deployments.reduce((acc, d) => acc + d.pnlUsd, 0);
 
@@ -70,7 +73,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
 
   const filteredDeployments = deployments.filter((d) => {
     if (statusFilter !== 'ALL' && d.status !== statusFilter) return false;
-    if (modeFilter !== 'ALL' && d.mode !== modeFilter) return false;
+    if (modeFilter !== 'ALL' && (d.liveRehearsal ? 'TRIAL' : d.mode) !== modeFilter) return false;
     return true;
   });
 
@@ -82,19 +85,23 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
     }
   }
 
-  async function handlePromoteToLive(strategyId: string) {
+  async function handlePromoteToLive(source: StrategyDeployment) {
+    if (checking) return;
     setActionError(null);
-    const strat = strategies.find((s) => s.id === strategyId);
-    if (!strat) return;
-    if (strat.codeCheckStatus !== 'PASSED') {
-      const ok = await runAutomatedCodeCheck(strat.id);
-      if (!ok) {
-        setActionError('该策略代码检查未通过，请先点击「编辑画布」修复风控冲突后再转实盘');
-        return;
+    setChecking(source.id);
+    try {
+      const ok = await runAutomatedCodeCheck(source.strategyId);
+      const strategy = useAiProStore.getState().strategies.find((s) => s.id === source.strategyId);
+      if (!strategy || strategy.version !== source.strategyVersion) {
+        setActionError('策略版本已更新或不存在，请从工作室重新核对并审批。');
+      } else if (!ok) {
+        setActionError(strategy.codeCheckLogs.find((line) => line.startsWith('[FAIL]')) ?? '策略检查未通过，请检查画布与账户风控。');
+      } else {
+        setPromoteStrategy({ strategy, source });
       }
+    } finally {
+      setChecking(undefined);
     }
-    const latest = useAiProStore.getState().strategies.find((s) => s.id === strategyId);
-    if (latest) setPromoteStrategy(latest);
   }
 
   function handlePauseAllRunning() {
@@ -106,14 +113,14 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
   }
 
   return (
-    <div className="flex h-full flex-col gap-3.5 overflow-y-auto p-1">
+    <div className="grid gap-4">
       {/* 顶部策略管理中心 KPI 概览 */}
-      <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-5 font-tabular">
+      <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-card p-4 @[820px]/studio:grid-cols-5 font-tabular">
         <div>
-          <div className="text-[11px] text-muted-foreground">运行配额（上限 10）</div>
+          <div className="text-[11px] text-muted-foreground">策略部署配额</div>
           <div className="mt-1 flex items-baseline gap-1.5">
             <span className="text-lg font-bold text-foreground">
-              {activeDeployments.length} / {MAX_CONCURRENT_STRATEGIES}
+              {activeDeployments.length} / {quota}
             </span>
             <span className="text-[10px] text-buy">{runningCount} 运行中</span>
           </div>
@@ -121,23 +128,23 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
             <div
               className={cn(
                 'h-full rounded-full transition-all',
-                activeDeployments.length >= MAX_CONCURRENT_STRATEGIES ? 'bg-sell' : 'bg-buy'
+                activeDeployments.length >= quota ? 'bg-sell' : 'bg-buy'
               )}
               style={{
-                width: `${Math.min(100, (activeDeployments.length / MAX_CONCURRENT_STRATEGIES) * 100)}%`,
+                width: `${Math.min(100, (activeDeployments.length / quota) * 100)}%`,
               }}
             />
           </div>
         </div>
 
         <div>
-          <div className="text-[11px] text-muted-foreground">实盘 / 模拟盘分布</div>
-          <div className="mt-1 text-base font-bold text-foreground">
-            <span className="text-warning">{liveCount} 实盘</span>
+          <div className="text-[11px] text-muted-foreground">运行环境</div>
+          <div className="mt-1 text-base font-bold text-foreground font-tabular">
+            <span className="text-foreground">{paperCount + trialCount} 模拟</span>
             <span className="mx-1 text-muted-foreground">/</span>
-            <span className="text-ai">{paperCount} 模拟</span>
+            <button type="button" className="cursor-pointer text-sm text-warning hover:underline" disabled={!strategies.length} onClick={() => setManageLive(true)}>Toobit 实盘 ↗</button>
           </div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">双轨独立并行运行</div>
+          <div className="mt-0.5 text-[10px] text-muted-foreground">实盘余额与仓位单独查询</div>
         </div>
 
         <div>
@@ -147,7 +154,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
         </div>
 
         <div>
-          <div className="text-[11px] text-muted-foreground">交易台实时总浮盈</div>
+          <div className="text-[11px] text-muted-foreground">策略未实现盈亏</div>
           <div
             className={cn(
               'mt-1 text-base font-bold',
@@ -235,7 +242,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                 {(
                   [
                     { id: 'ALL', label: '全部模式' },
-                    { id: 'LIVE', label: '实盘 LIVE' },
+                    ...(deployments.some(d => d.liveRehearsal) ? [{ id: 'TRIAL' as const, label: '历史演练' }] : []),
                     { id: 'PAPER', label: '模拟盘 PAPER' },
                   ] as const
                 ).map((m) => (
@@ -266,7 +273,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
               className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
             >
               <Pause className="h-3 w-3 text-warning" />
-              全部暂停 ({runningCount})
+              暂停全部模拟 ({runningCount})
             </button>
           )}
           {positions.some((p) => Boolean(p.deploymentId)) && (
@@ -276,14 +283,14 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
               className="inline-flex items-center gap-1 rounded-lg bg-sell/15 px-2.5 py-1 text-[11px] font-medium text-sell ring-1 ring-sell/30 hover:bg-sell/25 cursor-pointer"
             >
               <XCircle className="h-3 w-3" />
-              批量平仓所有策略持仓
+              批量平仓模拟持仓
             </button>
           )}
         </div>
       </div>
 
       {actionError && (
-        <div className="rounded-lg border border-sell/40 bg-sell/10 px-3.5 py-2 text-xs text-sell">
+        <div role="alert" className="rounded-lg border border-sell/40 bg-sell/10 px-3.5 py-2 text-xs text-sell">
           {actionError}
         </div>
       )}
@@ -292,7 +299,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
         <div className="flex items-center justify-between gap-3 rounded-xl border border-sell/40 bg-sell/10 px-4 py-2.5 text-xs text-sell">
           <span className="flex items-center gap-2 font-medium">
             <AlertOctagon className="h-4 w-4" />
-            全局紧急熔断 Kill Switch 已激活：所有 AI 策略均已强制暂停，需前往「账户风控」手动解除。
+            全局紧急熔断 Kill Switch 已激活：已暂停模拟策略并禁止实盘新开仓。交易所持仓和已发订单请在 Toobit 核对。
           </span>
           <button
             type="button"
@@ -339,9 +346,9 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                   <button
                     type="button"
                     onClick={() => onEditStrategy(draft.id)}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground hover:border-ai/50 hover:text-ai cursor-pointer"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground hover:border-ring hover:text-foreground cursor-pointer"
                   >
-                    <Workflow className="h-3.5 w-3.5 text-ai" />
+                    <Workflow className="h-3.5 w-3.5 text-foreground" />
                     继续编辑画布
                   </button>
                 </div>
@@ -356,11 +363,11 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
             {deployments.length === 0 ? '暂无已部署的 AI 策略' : '当前筛选条件下没有策略'}
           </p>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            请在「我的交易策略」批准模拟盘或实盘部署。
+            请检查筛选条件或前往工作室审批部署。
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 @[940px]/studio:grid-cols-2">
           {filteredDeployments.map((dep) => {
             const sub = subAccounts.find((a) => a.id === dep.subAccountId);
             const livePositions = positions.filter((p) => p.deploymentId === dep.id);
@@ -383,12 +390,12 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                       <span
                         className={cn(
                           'rounded px-1.5 py-0.5 text-[10px] font-semibold',
-                          dep.mode === 'LIVE'
+                          dep.liveRehearsal || dep.mode === 'LIVE'
                             ? 'bg-warning/15 text-warning ring-1 ring-warning/30'
-                            : 'bg-ai/15 text-ai ring-1 ring-ai/30'
+                            : 'bg-secondary text-foreground ring-1 ring-border'
                         )}
                       >
-                        {dep.mode === 'LIVE' ? '历史演示 LIVE · 未接实盘' : '模拟盘 PAPER'}
+                        {dep.liveRehearsal ? '历史演练 · 模拟资金' : dep.mode === 'LIVE' ? '历史演示 LIVE · 未接实盘' : '模拟盘 PAPER'}
                       </span>
                       <span
                         className={cn(
@@ -402,7 +409,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                           ? '运行中'
                           : dep.status === 'PAUSED'
                             ? '已暂停（保留仓位和委托）'
-                            : '已停用（已平仓撤单）'}
+                            : livePositions.length ? '已停用（等待行情平仓）' : '已停用（已平仓撤单）'}
                       </span>
                       <span className="text-[11px] text-muted-foreground font-tabular">
                         {dep.strategyVersion}
@@ -443,7 +450,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                   </div>
                 </div>
 
-                <div className="mt-3 grid grid-cols-4 gap-2 rounded-lg bg-muted/50 p-2.5 text-[11px] font-tabular">
+                <div className="mt-3 grid grid-cols-2 @[510px]/studio:grid-cols-4 gap-2 rounded-lg bg-muted/50 p-2.5 text-[11px] font-tabular">
                   <div>
                     <div className="text-muted-foreground">标的 / 杠杆</div>
                     <div className="font-medium text-foreground">
@@ -468,8 +475,8 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
 
                 {/* 交易台实时联动持仓明细 */}
                 {livePositions.length > 0 && (
-                  <div className="mt-2.5 space-y-1.5 rounded-lg border border-ai/30 bg-ai/5 p-2.5 text-[11px] font-tabular">
-                    <div className="flex items-center justify-between text-[10px] font-semibold text-ai">
+                  <div className="mt-2.5 space-y-1.5 rounded-lg border border-ring bg-secondary p-2.5 text-[11px] font-tabular">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-foreground">
                       <span>交易台实时持仓（与主界面 Positions 同步）</span>
                       <button
                         type="button"
@@ -533,11 +540,11 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                       className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
                       title="在可视化策略画布中编辑并迭代此策略"
                     >
-                      <Workflow className="h-3.5 w-3.5 text-ai" />
+                      <Workflow className="h-3.5 w-3.5 text-foreground" />
                       编辑画布
                     </button>
 
-                    {dep.status === 'RUNNING' && (
+                    {dep.status === 'RUNNING' && dep.mode === 'PAPER' && (
                       <>
                         <button
                           type="button"
@@ -573,16 +580,16 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                   {/* 右侧：转实盘 & 生命周期控制 */}
                   {dep.status !== 'DEACTIVATED' && (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {dep.mode === 'PAPER' && (
+                      {dep.mode === 'PAPER' && !dep.liveRehearsal && (
                         <button
                           type="button"
-                          disabled
-                          onClick={() => void handlePromoteToLive(dep.strategyId)}
+                          disabled={!!checking || killSwitchActive}
+                          onClick={() => void handlePromoteToLive(dep)}
                           className="inline-flex items-center gap-1 rounded-lg bg-warning/15 px-2.5 py-1.5 text-xs font-semibold text-warning ring-1 ring-warning/30 hover:bg-warning/25 cursor-pointer"
-                          title="本预览未连接真实交易"
+                          title="核对 Toobit 真实账户和策略参数"
                         >
                           <Rocket className="h-3.5 w-3.5" />
-                          实盘未接入
+                          {checking === dep.id ? '检查中…' : '接入 Toobit 实盘'}
                         </button>
                       )}
 
@@ -598,7 +605,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                       ) : (
                         <button
                           type="button"
-                          disabled={killSwitchActive || !dep.paperRule || (dep.authorizedUntil ?? 0) <= Date.now()}
+                          disabled={dep.mode !== 'PAPER' || killSwitchActive || !dep.paperRule || (dep.authorizedUntil ?? 0) <= Date.now()}
                           onClick={() => resumeDeployment(dep.id)}
                           className="inline-flex items-center gap-1 rounded-lg bg-buy/15 px-2.5 py-1.5 text-xs font-medium text-buy ring-1 ring-buy/30 hover:bg-buy/25 disabled:opacity-40 cursor-pointer"
                         >
@@ -609,7 +616,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
 
                       <button
                         type="button"
-                        onClick={() => deactivateDeployment(dep.id)}
+                        onClick={() => { deactivateDeployment(dep.id); }}
                         className="inline-flex items-center gap-1 rounded-lg bg-sell/15 px-2.5 py-1.5 text-xs font-medium text-sell ring-1 ring-sell/30 hover:bg-sell/25 cursor-pointer"
                       >
                         <PowerOff className="h-3.5 w-3.5" />
@@ -626,11 +633,13 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
 
       {promoteStrategy && (
         <DeployApprovalModal
-          strategy={promoteStrategy}
-          initialMode="LIVE"
+          strategy={promoteStrategy.strategy}
+          source={promoteStrategy.source}
           onClose={() => setPromoteStrategy(null)}
-          onDeployed={() => setPromoteStrategy(null)}
         />
+      )}
+      {manageLive && strategies[0] && (
+        <DeployApprovalModal strategy={strategies[0]} manageOnly onClose={() => setManageLive(false)} />
       )}
     </div>
   );

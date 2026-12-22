@@ -6,7 +6,7 @@ import { translate } from '@/shared/i18n/translate';
 import { cn, formatPrice, formatSignedUsd } from '@/shared/lib/cn';
 import { useDeepSeekStore } from '@/shared/llm/deepseekStore';
 import { getDisplayTitle, useNewsStore } from '@/shared/news-feed/newsStore';
-import { calcPositionMetrics, usePaperStore } from '@/shared/paper-engine/paperStore';
+import { calcOrderMargin, calcPositionMetrics, subAccountCash, usePaperStore } from '@/shared/paper-engine/paperStore';
 import { useSmartMoneyStore } from '@/shared/smart-money/smartMoneyStore';
 import { BottomDeckPanels } from './BottomDeckPanels';
 import { type NeuralPulseEvent, NeuralShellCanvas } from './NeuralShellCanvas';
@@ -125,7 +125,8 @@ export function NeuralBrainPage() {
   const smLoading = useSmartMoneyStore((s) => s.loading);
   const fetchSmartMoney = useSmartMoneyStore((s) => s.fetchSmartMoney);
 
-  const availableBalance = usePaperStore((s) => s.availableBalance);
+  const availableBalance = usePaperStore(s => s.availableBalance + subAccountCash(s));
+  const frozen = usePaperStore(s => s.openOrders.reduce((sum, o) => sum + calcOrderMargin(o), 0));
   const positions = usePaperStore((s) => s.positions);
   const tradeHistory = usePaperStore((s) => s.tradeHistory);
   const closePosition = usePaperStore((s) => s.closePosition);
@@ -183,7 +184,7 @@ export function NeuralBrainPage() {
     return acc + calcPositionMetrics(pos, px).unrealizedPnl;
   }, 0);
   const totalMargin = positions.reduce((acc, pos) => acc + pos.margin, 0);
-  const totalEquity = availableBalance + totalMargin + totalUnrealizedPnl;
+  const totalEquity = availableBalance + frozen + totalMargin + totalUnrealizedPnl;
 
   const todayStart = getTodayStart();
   const todayRealizedAll = tradeHistory

@@ -8,7 +8,11 @@ import { useNewsStore } from '@/shared/news-feed/newsStore';
 import { calcPositionMetrics, usePaperStore } from '@/shared/paper-engine/paperStore';
 import { getActiveMacroWindow, getTodayStart } from './autoTraderEngine';
 import { useAutoTraderStore } from './autoTraderStore';
-import { goalStatus } from './tradingGoal';
+import { freeRiskStatus, goalStatus } from './tradingGoal';
+import { entryPreview } from './adaptiveDecision';
+import { AdaptiveManagement } from './AdaptiveManagement';
+import { canObserve } from './positionManager';
+import { PositionManagement } from './PositionManagement';
 import { startAutoTraderWithSweep } from './startAutoTraderWithSweep';
 import { GoalControls } from './GoalControls';
 import { TradingCore } from './TradingCore';
@@ -72,8 +76,6 @@ function EngineHeader({ disabled, halted }: { disabled: boolean; halted: boolean
 }
 
 function TradingMetrics({ status }: { status: ReturnType<typeof goalStatus> }) {
-  const goalMode = useAutoTraderStore(s => s.goalMode);
-  const limit = useAutoTraderStore(s => s.config.dailyLossLimit);
   const logs = useAutoTraderStore(s => s.logs);
   const executions = useMemo(() => logs.filter(log => log.level === 'EXEC' && log.time >= status.start).length, [logs, status.start]);
   const positions = usePaperStore(s => s.positions);
@@ -82,8 +84,7 @@ function TradingMetrics({ status }: { status: ReturnType<typeof goalStatus> }) {
     const price = s.tickers[position.symbol]?.lastPrice;
     return sum + calcPositionMetrics(position, price).unrealizedPnl;
   }, 0));
-  const cap = goalMode ? status.cap : limit;
-  const left = goalMode ? status.remaining : Math.max(0, limit + Math.min(0, status.net));
+  const { cap, remaining: left, reserved } = status;
   const available = cap > 0 ? Math.min(1, left / cap) : 0;
 
   return (
@@ -108,7 +109,9 @@ function TradingMetrics({ status }: { status: ReturnType<typeof goalStatus> }) {
         </div>
       </dl>
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1">
-        <span className="flex items-center gap-1"><ShieldCheck className="size-3.5" />{goalMode ? '可用风险额度' : '日内止损剩余'}</span>
+        <span className="flex items-center gap-1" title={Number.isFinite(reserved) ? `扣除今日已实现亏损和持仓、挂单预留风险 ${amount.format(reserved)} U` : 'AI 持仓或挂单缺少止损，暂停开仓'}>
+          <ShieldCheck className="size-3.5" />日内可用风险额度
+        </span>
         <span><b className="font-medium text-foreground">{amount.format(left)}</b> / {amount.format(cap)} U</span>
       </div>
       <div className="mt-1.5 h-1 overflow-hidden rounded-xs bg-accent [mask-image:repeating-linear-gradient(to_right,currentColor_0_8px,transparent_8px_10px)]">
@@ -124,7 +127,7 @@ export function AutoTraderCard({ standalone = false, embedded = false }: {
   embedded?: boolean;
 }) {
   const [editingGoal, editGoal] = useState(false);
-  const [view, setView] = useState<'main' | 'settings' | 'log'>('main');
+  const [view, setView] = useState<'main' | 'settings' | 'log' | 'management'>('main');
   const expandLog = useCallback((expanded: boolean) => setView(expanded ? 'log' : 'main'), []);
   const goal = useAutoTraderStore(s => s.goal);
   const goalMode = useAutoTraderStore(s => s.goalMode);
@@ -132,6 +135,7 @@ export function AutoTraderCard({ standalone = false, embedded = false }: {
   const halted = usePaperStore(s => s.aiHalted);
   const positions = usePaperStore(s => s.positions);
   const openOrders = usePaperStore(s => s.openOrders);
+  const observable = useMemo(() => positions.filter(canObserve), [positions]);
   const tradeHistory = usePaperStore(s => s.tradeHistory);
   useNewsStore(s => s.calendarEvents);
   // Check date boundaries and macro windows even when there are no incoming quotes.
@@ -142,9 +146,13 @@ export function AutoTraderCard({ standalone = false, embedded = false }: {
   }, []);
   const todayStart = getTodayStart();
   const macro = getActiveMacroWindow(now);
-  const status = useMemo(() => goalStatus(goal, config, { positions, openOrders, tradeHistory }, todayStart),
-    [goal, config, positions, openOrders, tradeHistory, todayStart]);
-  const disabled = halted || (goalMode && (editingGoal || !!status.reason));
+  const status = useMemo(() => {
+    const book = { positions, openOrders, tradeHistory };
+    return goalMode ? goalStatus(goal, config, book, todayStart) : freeRiskStatus(config, book, todayStart);
+  }, [goalMode, goal, config, positions, openOrders, tradeHistory, todayStart]);
+  const limits = entryPreview(config, status, !!macro);
+  const warnings = tradeHistory.filter(r => r.riskWarning && r.timestamp >= todayStart);
+  const disabled = halted || !!status.reason || (goalMode && editingGoal);
 
   return (
     <div className={cn(
@@ -155,19 +163,22 @@ export function AutoTraderCard({ standalone = false, embedded = false }: {
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
           <button type="button" onClick={() => setView('main')} aria-label="返回自动交易"
             className="flex cursor-pointer items-center gap-1 text-xs font-medium hover:text-ai focus-visible:outline-ring">
-            <ChevronLeft size={16} />{view === 'settings' ? '自动交易参数' : '自动交易'}
+            <ChevronLeft size={16} />{view === 'management' ? '持仓管理' : view === 'settings' ? '自动交易参数' : '自动交易'}
           </button>
-          <RunControl disabled={disabled} />
+          {view === 'management'
+            ? <span className="text-[10px] text-muted-foreground">模拟账户 · 本地规则</span>
+            : <RunControl disabled={disabled} />}
         </div>
       )}
+      {view === 'management' && <PositionManagement positions={observable} />}
       {view === 'settings' && (
         <motion.div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-12" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-          <AutoTraderSettings />
+          <AutoTraderSettings limits={limits} />
         </motion.div>
       )}
       <div className={cn(
         'flex min-h-0 flex-1 flex-col overflow-auto @min-[660px]/trader:flex-row',
-        view === 'settings' && 'hidden'
+        (view === 'settings' || view === 'management') && 'hidden'
       )}>
         <div className={cn(
           '@container shrink-0 @min-[660px]/trader:w-[48%] @min-[660px]/trader:overflow-y-auto',
@@ -175,6 +186,12 @@ export function AutoTraderCard({ standalone = false, embedded = false }: {
         )}>
           {view === 'main' && <EngineHeader disabled={disabled} halted={halted} />}
           <TradingSignals />
+          {warnings.length > 0 && (
+            <details open className="font-tabular mx-3 mt-2 rounded-lg bg-warning/10 p-2 text-[11px] text-warning">
+              <summary className="cursor-pointer">今日超预算平仓 · {warnings.length} 笔</summary>
+              {warnings.map(row => <p key={row.id} className="mt-1 leading-relaxed">{scanClock.format(row.timestamp)} · {row.riskWarning}</p>)}
+            </details>
+          )}
           {macro && (
             <p className="font-tabular mx-3 mt-2 flex gap-1.5 rounded-lg bg-warning/10 p-2 text-[11px] text-warning">
               <Zap className="size-3.5 shrink-0" />重大数据窗口 · {macro.countryLabel} {macro.titleZh ?? macro.title} · {scanClock.format(macro.timestamp).slice(0, 5)}
@@ -184,7 +201,9 @@ export function AutoTraderCard({ standalone = false, embedded = false }: {
           {!config.enableMacroHunter && !config.enableTechScanner && (
             <p className="mx-3 mt-2 text-[11px] text-warning">开启新闻或 K 线巡航才能寻找开仓信号。巨鲸门仅筛选信号。</p>
           )}
-          <GoalControls status={status} editing={editingGoal} edit={editGoal} onSettings={() => setView('settings')} />
+          <GoalControls limits={limits} status={status} editing={editingGoal} edit={editGoal} onSettings={() => setView('settings')} />
+          <AdaptiveManagement limits={limits} count={observable.length} onManage={() => setView('management')} />
+          {limits.note && !goalMode && <p role="status" className="mx-3 mt-1.5 text-[11px] text-warning">{limits.note}</p>}
           <TradingMetrics status={status} />
         </div>
         <DecisionLog expanded={view === 'log'} onExpand={expandLog} />

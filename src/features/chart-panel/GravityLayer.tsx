@@ -27,17 +27,17 @@ function buildGravityPalette() {
   const mix = (left: string, right: string, ratio: number) =>
     `color-mix(in oklch, ${left}, ${right} ${Math.round(ratio * 100)}%)`;
 
-  // 正值（多头承接引力带）：完全避开 K 线绿色，采用冷色调主题蓝 -> 冰白亮核，最高透明度克制在 0.30
+  // 正值（多头承接引力带）：完全避开 K 线绿色，采用冷色调主题蓝 -> 冰白亮核
   const bullColors = Array.from({ length: 101 }, (_, score) => {
     const core = score < 75 ? ai : mix(ai, fg, ((score - 75) / 25) * 0.35);
-    const alpha = (dark ? 0.29 : 0.18) * Math.pow(score / 100, 1.75) + 0.02;
+    const alpha = (dark ? 0.35 : 0.18) * Math.pow(score / 100, 1.75) + 0.02;
     return mix(card, core, alpha);
   });
 
-  // 负值（空头压盘引力带）：完全避开 K 线红色，采用低饱和琥珀金 -> 浅金亮核，最高透明度克制在 0.27
+  // 负值（空头压盘引力带）：完全避开 K 线红色，采用低饱和琥珀金 -> 浅金亮核
   const bearColors = Array.from({ length: 101 }, (_, score) => {
     const core = score < 75 ? warning : mix(warning, fg, ((score - 75) / 25) * 0.3);
-    const alpha = (dark ? 0.27 : 0.16) * Math.pow(score / 100, 1.75) + 0.02;
+    const alpha = (dark ? 0.33 : 0.16) * Math.pow(score / 100, 1.75) + 0.02;
     return mix(card, core, alpha);
   });
 

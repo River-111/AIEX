@@ -8,9 +8,8 @@ import {
   ChartSpline,
   ChartBar,
   ChartNoAxesGantt,
+  GripHorizontal,
   Layers,
-  Maximize2,
-  Minimize2,
   Rewind,
   Search,
   Sigma,
@@ -19,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '@/shared/lib/cn';
+import { PanelFocusButton } from './PanelFocusButton';
 import { useMarkSettings, markNames, type Mark } from './markSettings';
 import { groups, isPane, studies, type StudioSettings } from './studyCatalog';
 import type { ChartStyle } from './BinanceChart';
@@ -41,6 +41,13 @@ const titles: Record<Menu, string> = { studies: '指标与图层', style: '图�
 const stopLayerLeak = (e: React.SyntheticEvent) => {
   e.stopPropagation();
 };
+
+function constrainPanel(left: number, top: number, { width, height }: DOMRect) {
+  return {
+    left: Math.max(10, Math.min(left, window.innerWidth - width - 10)),
+    top: Math.max(10, Math.min(top, window.innerHeight - height - 10)),
+  };
+}
 
 export function StudioToolbar({
   options,
@@ -70,11 +77,24 @@ export function StudioToolbar({
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
 
+  const moved = useRef(false);
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+
   useLayoutEffect(() => {
+    moved.current = false;
+    drag.current = null;
     if (!menu) return;
     const button = root.current?.querySelector('button[aria-expanded="true"]');
     if (!button) return;
     const align = () => {
+      if (moved.current && panel.current) {
+        const rect = panel.current.getBoundingClientRect();
+        const position = constrainPanel(rect.left, rect.top, rect);
+        if (position.left !== rect.left || position.top !== rect.top) {
+          setCoords((prev) => ({ ...prev, ...position }));
+        }
+        return;
+      }
       const anchor = button.getBoundingClientRect();
       const width = menu === 'studies' ? Math.min(540, window.innerWidth - 20) : 224;
       const rawLeft =
@@ -85,9 +105,15 @@ export function StudioToolbar({
       setCoords({ top, left, maxHeight });
     };
     align();
+    // 搜索结果数量变化时，保证展开后的面板仍在视口内。
+    const observer = new ResizeObserver(() => {
+      if (moved.current) align();
+    });
+    if (panel.current && menu === 'studies') observer.observe(panel.current);
     window.addEventListener('resize', align);
     document.addEventListener('scroll', align, true);
     return () => {
+      observer.disconnect();
       window.removeEventListener('resize', align);
       document.removeEventListener('scroll', align, true);
     };
@@ -161,7 +187,7 @@ export function StudioToolbar({
             style={{
               top: coords.top,
               left: coords.left,
-              maxHeight: coords.maxHeight,
+              maxHeight: menu === 'studies' ? `min(${coords.maxHeight}px, 100vh - 20px)` : coords.maxHeight,
               width: menu === 'studies' ? 'min(540px, calc(100vw - 20px))' : 224,
             }}
             onPointerDown={stopLayerLeak}
@@ -172,8 +198,32 @@ export function StudioToolbar({
             className="layout-popover-shadow fixed z-[90] flex flex-col overflow-hidden rounded-xl border border-input/85 bg-card text-xs text-foreground"
           >
             {/* 固定顶栏 */}
-            <div className="flex shrink-0 items-center justify-between border-b border-border/80 bg-muted/45 px-3.5 py-2.5">
+            <div
+              className={cn(
+                'flex shrink-0 items-center justify-between border-b border-border/80 bg-muted/45 px-3.5 py-2.5',
+                menu === 'studies' && 'touch-none cursor-grab select-none active:cursor-grabbing',
+              )}
+              onPointerDown={(e) => {
+                if (menu !== 'studies' || !e.isPrimary || e.button !== 0 || drag.current) return;
+                if ((e.target as Element).closest('button') || !panel.current) return;
+                const rect = panel.current.getBoundingClientRect();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                drag.current = { id: e.pointerId, x: e.clientX - rect.left, y: e.clientY - rect.top };
+              }}
+              onPointerMove={(e) => {
+                const start = drag.current;
+                if (!start || start.id !== e.pointerId || !panel.current) return;
+                moved.current = true;
+                const rect = panel.current.getBoundingClientRect();
+                const position = constrainPanel(e.clientX - start.x, e.clientY - start.y, rect);
+                setCoords((prev) => ({ ...prev, ...position }));
+              }}
+              onLostPointerCapture={(e) => {
+                if (drag.current?.id === e.pointerId) drag.current = null;
+              }}
+            >
               <div className="flex items-center gap-2">
+                {menu === 'studies' && <GripHorizontal size={15} className="text-muted-foreground" />}
                 <span className="text-[13px] font-semibold tracking-tight text-foreground">
                   {titles[menu]}
                 </span>
@@ -416,15 +466,7 @@ export function ChartActions({ full, onFull }: { full: boolean; onFull: () => vo
       >
         <SlidersHorizontal size={16} />
       </button>
-      <button
-        type="button"
-        title={full ? '退出专注' : '专注看图'}
-        aria-label={full ? '退出专注' : '专注看图'}
-        className={item}
-        onClick={onFull}
-      >
-        {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-      </button>
+      <PanelFocusButton full={full} label={full ? '退出专注' : '专注看图'} onToggle={onFull} />
       {open &&
         createPortal(
           <div

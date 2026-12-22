@@ -1,15 +1,6 @@
 import { useState } from 'react';
-import {
-  Check,
-  FlaskConical,
-  Layers,
-  Plus,
-  Rocket,
-  Sparkles,
-  Store,
-  Workflow,
-} from 'lucide-react';
-import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
+import { Check, Layers, Plus, Store, Workflow } from 'lucide-react';
+import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { cn } from '@/shared/lib/cn';
 import { MyStrategiesView } from './MyStrategiesView';
 import {
@@ -24,21 +15,17 @@ import { StrategyHubView } from './StrategyHubView';
 type StudioView = 'studio' | 'hub' | 'running';
 type WorkflowStep = 1 | 2 | 3 | 4;
 
-const STEPS: Array<{
-  step: WorkflowStep;
-  title: string;
-  desc: string;
-  Icon: typeof Sparkles;
-}> = [
-  { step: 1, title: '1. 创建策略', desc: '单笔 / 连续分流', Icon: Sparkles },
-  { step: 2, title: '2. 策略画布', desc: '可视化节点与调参', Icon: Workflow },
-  { step: 3, title: '3. 策略回测', desc: '多维自定义验证', Icon: FlaskConical },
-  { step: 4, title: '4. 批准并运行', desc: '模拟运行 · 账户资金', Icon: Rocket },
-];
+const steps = ['创建策略', '策略画布', '历史回测', '批准运行'];
+const views = [
+  { id: 'studio', title: '策略工作室', icon: Workflow },
+  { id: 'hub', title: '策略广场', icon: Store },
+  { id: 'running', title: '策略管理', icon: Layers },
+] as const;
 
 export function AiProStudioPage() {
   const strategies = useAiProStore((s) => s.strategies);
   const activeStrategyId = useAiProStore((s) => s.activeStrategyId);
+  const quota = useAiProStore(s => s.guardrails.maxConcurrentStrategies);
   const deployments = useAiProStore((s) => s.deployments);
   const setActiveStrategy = useAiProStore((s) => s.setActiveStrategy);
 
@@ -55,150 +42,55 @@ export function AiProStudioPage() {
   }
 
   return (
-    <main className="flex h-full min-h-[620px] min-w-[960px] flex-col gap-2.5 overflow-hidden p-3">
-      {/* 顶部工具栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-ai/15 text-ai ring-1 ring-ai/30">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-              AI 策略工作室
-              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                v2.0
-              </span>
-            </div>
-          </div>
-
-          <div className="h-4 w-px bg-border" />
-
-          {/* 三大核心子视图 */}
-          <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5">
-            <button
-              type="button"
-              onClick={() => setView('studio')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                view === 'studio'
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <Workflow className="h-3.5 w-3.5 text-ai" />
-              我的交易策略
+    <main className="@container/studio flex h-full min-h-0 min-w-0 flex-col bg-background/60 text-foreground">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border bg-card px-3 py-2 @[600px]/studio:px-5">
+        <nav aria-label="AI 策略" className="flex max-w-full items-center gap-1 overflow-x-auto">
+          {views.map(({ id, title, icon: Icon }) => (
+            <button key={id} type="button" aria-pressed={view === id} onClick={() => setView(id)}
+              className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors @[500px]/studio:px-3',
+                view === id ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+              <Icon className="hidden size-4 @[440px]/studio:block" />{title}
+              {id === 'running' && <span className="text-[11px] text-muted-foreground font-tabular">{activeDeployments}/{quota}</span>}
             </button>
-            <button
-              type="button"
-              onClick={() => setView('hub')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                view === 'hub'
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <Store className="h-3.5 w-3.5 text-buy" />
-              策略广场 Hub
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('running')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer font-tabular',
-                view === 'running'
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <Rocket className="h-3.5 w-3.5 text-warning" />
-              策略管理中心 ({activeDeployments}/{MAX_CONCURRENT_STRATEGIES})
-            </button>
-          </div>
-        </div>
-
-        {/* 右侧：AI 助手开关 + 当前策略切换器 + 新建策略 */}
+          ))}
+        </nav>
         {view === 'studio' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Layers className="h-3.5 w-3.5" />
-              <select
-                value={activeStrategyId}
-                onChange={(e) => {
-                  setActiveStrategy(e.target.value);
-                  setStep(2);
-                }}
-                className="max-w-[220px] rounded-lg border border-input bg-muted px-2.5 py-1 text-xs text-foreground"
-              >
-                {strategies.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.version})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setStep(1)}
-              className="inline-flex items-center gap-1 rounded-lg bg-secondary px-2.5 py-1 text-xs font-medium text-foreground ring-1 ring-border hover:bg-accent cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新建策略
+          <div className="flex min-w-0 max-w-full items-center gap-2 text-xs">
+            <select aria-label="选择已有策略" value={activeStrategyId} onChange={e => { setActiveStrategy(e.target.value); setStep(2); }}
+              className="min-w-0 max-w-56 flex-1 truncate rounded-lg border border-border bg-muted px-2.5 py-2">
+              {strategies.map(s => <option key={s.id} value={s.id}>{s.name} · {s.version}</option>)}
+            </select>
+            <button onClick={() => setStep(1)} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-2 hover:bg-secondary">
+              <Plus size={14} />新建策略
             </button>
           </div>
         )}
-      </div>
-
-      {/* 四步线性工作流 Stepper（仅在「我的交易策略」视图展示） */}
+      </header>
       {view === 'studio' && (
-        <nav
-          aria-label="策略创建四步向导"
-          className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-card p-2 lg:grid-cols-4"
-        >
-          {STEPS.map(({ step: sNum, title, desc, Icon }) => {
-            const isCurrent = step === sNum;
-            const isDone = step > sNum;
+        <nav aria-label="策略创建四步向导" className="mx-auto flex w-full max-w-[820px] shrink-0 items-center justify-between gap-1 px-3 py-3 @[600px]/studio:gap-3 @[600px]/studio:px-6 @[600px]/studio:py-5">
+          {steps.map((title, index) => {
+            const number = (index + 1) as WorkflowStep;
             return (
-              <button
-                key={sNum}
-                type="button"
-                onClick={() => goToStep(sNum)}
-                className={cn(
-                  'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-all cursor-pointer',
-                  isCurrent
-                    ? 'border-ai bg-ai/10 text-foreground ring-1 ring-ai/30'
-                    : isDone
-                      ? 'border-buy/30 bg-buy/5 text-foreground hover:border-buy/50'
-                      : 'border-transparent bg-muted/40 text-muted-foreground hover:border-border hover:text-foreground'
-                )}
-              >
-                <div
-                  className={cn(
-                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-md ring-1',
-                    isCurrent
-                      ? 'bg-ai text-ai-foreground ring-ai'
-                      : isDone
-                        ? 'bg-buy/15 text-buy ring-buy/30'
-                        : 'bg-card text-muted-foreground ring-border'
-                  )}
-                >
-                  {isDone ? <Check className="h-3.5 w-3.5" /> : <Icon className="h-3.5 w-3.5" />}
-                </div>
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold">{title}</div>
-                  <div className="truncate text-[10px] text-muted-foreground">{desc}</div>
-                </div>
-              </button>
+              <div key={title} className={cn('flex min-w-0 items-center gap-1 @[600px]/studio:gap-3', index > 0 && 'flex-1')}>
+                {index > 0 && <div className="h-px flex-1 bg-border" />}
+                <button onClick={() => goToStep(number)} aria-label={title} aria-current={step === number ? 'step' : undefined}
+                  className={cn('flex flex-col items-center gap-1 text-[11px] transition-colors @[480px]/studio:flex-row @[480px]/studio:gap-2 @[480px]/studio:text-xs',
+                    step === number ? 'font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                  <span className={cn('grid size-5 place-items-center rounded-full border font-tabular @[600px]/studio:size-6',
+                    step === number ? 'border-foreground bg-primary text-primary-foreground' : 'border-border bg-card')}>
+                    {step > number ? <Check size={13} /> : number}
+                  </span>
+                  {title}
+                </button>
+              </div>
             );
           })}
         </nav>
       )}
-
       {/* 主内容区域 */}
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className={cn('mx-auto min-h-0 w-full max-w-[1340px] flex-1 overflow-auto px-3 pb-3 @[600px]/studio:px-5 @[600px]/studio:pb-5', view !== 'studio' && 'pt-4')}>
         {view === 'studio' && activeStrategy && (
-          <div className="min-h-0 h-full overflow-hidden">
+          <div className="h-full min-h-[390px]">
             {step === 1 && (
               <StepCreateStrategy
                 executionType={executionType}
@@ -226,6 +118,7 @@ export function AiProStudioPage() {
 
             {step === 4 && (
               <StepDeployApproval
+                key={activeStrategy.id + activeStrategy.version}
                 strategy={activeStrategy}
                 executionType={executionType}
                 onBackToBacktest={() => goToStep(3)}

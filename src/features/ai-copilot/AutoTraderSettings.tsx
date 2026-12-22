@@ -1,14 +1,16 @@
 import { useState } from 'react';
-import { Gauge, Minus, Plus, Radio, RotateCcw, ShieldCheck, Timer } from 'lucide-react';
+import { ChevronDown, Gauge, Minus, Plus, Radio, RotateCcw, ShieldCheck, SlidersHorizontal, Timer } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { cn } from '@/shared/lib/cn';
 import { springSnappy } from '@/shared/motion/presets';
+import { ADAPTIVE_PROFILES, type EntryPreview } from './adaptiveDecision';
+import { ManagementSwitch, ProfilePreview } from './AdaptiveManagement';
 import { useAutoTraderStore, type AutoTraderConfig } from './autoTraderStore';
 
 const profiles = [
-  { value: 'LOW', label: '稳健', order: '限价挂单' },
-  { value: 'MEDIUM', label: '均衡', order: '市价顺势' },
-  { value: 'HIGH', label: '激进', order: '市价追击' },
+  { value: 'LOW', adaptive: '等待回踩', fixed: '限价挂单' },
+  { value: 'MEDIUM', adaptive: '可顺势入场', fixed: '市价顺势' },
+  { value: 'HIGH', adaptive: '可突破追击', fixed: '市价追击' },
 ] as const;
 
 type NumericKey = {
@@ -24,20 +26,19 @@ type Parameter = {
   max?: number;
 };
 
-const groups: { title: string; Icon: typeof Gauge; fields: Parameter[] }[] = [
-  {
-    title: '仓位风控', Icon: ShieldCheck,
-    fields: [
-      { field: 'riskPerTradeUsd', label: '单笔最大亏损', unit: 'U', min: 20, max: 5000, step: 50 },
-      { field: 'dailyLossLimit', label: '日内止损', unit: 'U', step: 100 },
-      { field: 'maxLeverage', label: '最大杠杆', unit: '×', min: 2, max: 50 },
-    ],
-  },
+const hardLimits: Parameter[] = [
+  { field: 'riskPerTradeUsd', label: '单笔最大亏损', unit: 'U', min: 20, max: 5000, step: 50 },
+  { field: 'dailyLossLimit', label: '日内止损', unit: 'U', step: 100 },
+  { field: 'maxLeverage', label: '最大杠杆', unit: '×', min: 2, max: 50 },
+  { field: 'maxPositions', label: '最大持仓数', unit: '笔', min: 1 },
+];
+
+const advancedGroups: { title: string; Icon: typeof Gauge; fields: Parameter[] }[] = [
   {
     title: '信号门槛', Icon: Radio,
     fields: [
       { field: 'minImpact', label: '最低冲击度', unit: '/10', max: 10, step: 0.5 },
-      { field: 'minConfidence', label: '最低置信度', unit: '%', max: 95 },
+      { field: 'minConfidence', label: '最低置信度', unit: '分', max: 95 },
       { field: 'smartMoneyMinConsensus', label: '巨鲸否决阈值', unit: '%', min: 55, max: 95 },
     ],
   },
@@ -59,7 +60,8 @@ function NumberControl({ field, label, unit, step = 1, min = 0, max }: Parameter
   function commit(next: number) {
     setDraft(undefined);
     if (!Number.isFinite(next)) return;
-    const clamped = Math.min(max ?? Infinity, Math.max(min, next));
+    const amount = field === 'maxPositions' || field === 'maxLeverage' ? Math.floor(next) : next;
+    const clamped = Math.min(max ?? Infinity, Math.max(min, amount));
     if (clamped !== value) update({ [field]: clamped });
   }
   const stepClass = 'grid h-full w-5 shrink-0 cursor-pointer place-items-center text-muted-foreground hover:bg-ai/10 hover:text-ai disabled:cursor-default disabled:opacity-30 focus-visible:outline-ring focus-visible:-outline-offset-2';
@@ -96,7 +98,7 @@ function NumberControl({ field, label, unit, step = 1, min = 0, max }: Parameter
   );
 }
 
-export function AutoTraderSettings() {
+export function AutoTraderSettings({ limits }: { limits: EntryPreview }) {
   const config = useAutoTraderStore(s => s.config);
   const update = useAutoTraderStore(s => s.updateConfig);
   const reset = useAutoTraderStore(s => s.resetConfig);
@@ -117,7 +119,8 @@ export function AutoTraderSettings() {
           </button>
         </div>
         <div className="grid grid-cols-3 gap-1 rounded-xl bg-background/70 p-1" role="group" aria-label="风险偏好">
-          {profiles.map(({ value, label, order }, index) => {
+          {profiles.map(({ value, adaptive, fixed }, index) => {
+            const { label } = ADAPTIVE_PROFILES[value];
             const selected = config.riskProfile === value;
             return (
               <button key={value} type="button" aria-label={label} aria-pressed={selected}
@@ -134,20 +137,47 @@ export function AutoTraderSettings() {
                   </span>
                   {label}
                 </span>
-                <span className="text-[10px] text-muted-foreground">{order}</span>
+                <span className="text-[10px] text-muted-foreground">{config.dynamicManagement ? adaptive : fixed}</span>
               </button>
             );
           })}
         </div>
-      </section>
-      {groups.map(({ title, Icon, fields }) => (
-        <section key={title} className="py-3">
-          <h3 className="mb-2 flex items-center gap-1.5 font-semibold"><Icon size={14} className="text-ai" />{title}</h3>
-          <div className="grid gap-2 @min-[300px]/params:grid-cols-3">
-            {fields.map(param => <NumberControl key={param.field} {...param} />)}
+        <div className="mt-2 rounded-xl border border-ai/15 bg-linear-to-br from-ai/10 to-transparent px-3 pb-2.5">
+          <div className="mb-0.5 flex flex-wrap items-center justify-between gap-x-1">
+            <ManagementSwitch />
+            <span className="text-[10px] text-muted-foreground">{config.dynamicManagement ? '按行情调整' : '固定策略'}</span>
           </div>
-        </section>
-      ))}
+          <ProfilePreview limits={limits} />
+          {limits.note && <p className="mt-1.5 text-[11px] text-warning">{limits.note}</p>}
+        </div>
+      </section>
+      <section className="py-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
+          <h3 className="flex items-center gap-1.5 font-semibold"><ShieldCheck size={14} className="text-ai" />硬性风控</h3>
+          <span className="text-[10px] text-muted-foreground">AI 无法提高上限</span>
+        </div>
+        <div className="grid gap-2 @min-[300px]/params:grid-cols-2 @min-[500px]/params:grid-cols-4">
+          {hardLimits.map(param => <NumberControl key={param.field} {...param} />)}
+        </div>
+      </section>
+      <details className="group py-3">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 font-semibold focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+          <SlidersHorizontal size={14} className="text-ai" />高级参数
+          <span className="ml-auto text-[10px] font-normal text-muted-foreground @max-[240px]/params:hidden">信号门槛与执行规则</span>
+          <ChevronDown size={14} className="text-muted-foreground group-open:rotate-180 @max-[240px]/params:ml-auto" />
+        </summary>
+        <p className="font-tabular mt-2 text-[11px] leading-relaxed text-muted-foreground">
+          最低冲击度只用于筛选快讯。置信度由本地规则或 DeepSeek 给出，启用聪明钱后可同向加分或反向否决。当前开仓至少需要 {limits.minConfidence} 分，分数不代表胜率。
+        </p>
+        {advancedGroups.map(({ title, Icon, fields }) => (
+          <section key={title} className="mt-3">
+            <h4 className="mb-2 flex items-center gap-1.5 font-medium"><Icon size={13} className="text-ai" />{title}</h4>
+            <div className="grid gap-2 @min-[300px]/params:grid-cols-3">
+              {fields.map(param => <NumberControl key={param.field} {...param} />)}
+            </div>
+          </section>
+        ))}
+      </details>
       {protections.map(({ field, label, detail }) => (
         <button key={field} type="button" role="switch" aria-checked={config[field]}
           onClick={() => update({ [field]: !config[field] })}

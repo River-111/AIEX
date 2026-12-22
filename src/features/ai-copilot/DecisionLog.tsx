@@ -58,7 +58,10 @@ export const DecisionLog = memo(function DecisionLog({ expanded, onExpand }: {
   return (
     <section className={cn(
       '@container/log flex min-w-0 flex-1 flex-col bg-card px-3.5',
-      expanded ? 'min-h-0' : 'min-h-32 border-t border-border @min-[660px]/trader:min-h-0 @min-[660px]/trader:border-t-0 @min-[660px]/trader:border-l'
+      expanded ? 'min-h-0' : [
+        logs.length ? 'min-h-32' : 'min-h-24',
+        'border-t border-border @min-[660px]/trader:min-h-0 @min-[660px]/trader:border-t-0 @min-[660px]/trader:border-l',
+      ]
     )}>
       <div className="flex shrink-0 items-center gap-1.5 py-2 text-[11px] text-muted-foreground">
         <ListTree className="size-3.5 text-ai @max-[230px]/log:hidden" aria-hidden />
@@ -120,6 +123,7 @@ export const DecisionLog = memo(function DecisionLog({ expanded, onExpand }: {
                       <time className="font-tabular text-muted-foreground">{logTime.format(log.time)}</time>
                     </div>
                     <p className="font-tabular leading-relaxed text-foreground/80 [overflow-wrap:anywhere]">{log.message}</p>
+                    {log.scoreNote && <p className="font-tabular mt-1 text-muted-foreground">{log.scoreNote}</p>}
                   </motion.div>
                 ))}
               </AnimatePresence>

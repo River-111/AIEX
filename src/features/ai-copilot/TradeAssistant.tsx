@@ -1,3 +1,7 @@
+import { useMarketStore } from '@/shared/binance/marketStore';
+import { QuickOrderCard } from './QuickOrderCard';
+import { requestIntent } from './tradeIntent';
+import { manualPositions, validateIntent, type QuickOrder } from './quickOrder';
 import { GoalEditor } from './GoalControls';
 import { dayBounds, goalStatus, parseGoal, type TradingGoal } from './tradingGoal';
 import { useAutoTraderStore } from './autoTraderStore';
@@ -26,10 +30,10 @@ import { AssistantMarkdown } from './AssistantMarkdown';
 import { ChartReply } from './ChartReply';
 import { AssistantOrb } from './AssistantOrb';
 import { MarketWhisper } from './MarketWhisper';
-import { localTradeAssistantReply, makeTradeAssistantSnapshot } from './tradeAssistantContext';
+import { localTradeAssistantReply, makeTradeAssistantSnapshot, reviewDraft } from './tradeAssistantContext';
 import { useProactiveAlerts } from './useProactiveAlerts';
 
-type Message = TradeChatMessage & { goal?: TradingGoal; expires?: number; id: number; reasoning?: string; streaming?: boolean; chart?: ChartSnapshot };
+type Message = TradeChatMessage & { order?: QuickOrder; goal?: TradingGoal; expires?: number; id: number; reasoning?: string; streaming?: boolean; chart?: ChartSnapshot };
 
 const WIDTH_STORAGE_KEY = 'toobit-trade-assistant-width';
 const HEIGHT_STORAGE_KEY = 'toobit-trade-assistant-height';
@@ -97,7 +101,7 @@ export function TradeAssistant({ visible = true }: { visible?: boolean }) {
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [waiting, setWaiting] = useState(false);
-  const [status, setStatus] = useState<'fallback' | 'canceled' | 'error' | null>(null);
+  const [status, setStatus] = useState<'intentError' | 'fallback' | 'canceled' | 'error' | null>(null);
 
   const frame = useRef<HTMLDivElement>(null);
   const bounds = useRef<HTMLDivElement>(null);
@@ -369,7 +373,7 @@ export function TradeAssistant({ visible = true }: { visible?: boolean }) {
 
   useEffect(() => {
     const log = list.current;
-    if (!log) return;
+    if (!log || log.contains(document.activeElement)) return;
     const chart = messages.at(-1)?.chart && log.lastElementChild?.querySelector('[data-chart-reply]');
     // Long chart answers start at the instrument and snapshot, even in a narrow window.
     const top = chart
@@ -444,7 +448,9 @@ export function TradeAssistant({ visible = true }: { visible?: boolean }) {
     const controller = new AbortController();
     request.current = controller;
     const user: Message = { id: nextId.current++, role: 'user', content };
-    const conversation = [...messages.map(m => m.goal ? { ...m, goal: undefined, content: '上一个目标草案已失效，未更改设置。' } : m), user].slice(-40);
+    const pending = messages.find(m=>m.order)?.order;
+    const conversation = [...messages.map(m => m.goal
+      ? { ...m, goal: undefined, content: '上一个目标草案已失效，未更改设置。' } : m), user].slice(-40);
     setMessages(conversation);
     setDraft('');
     setStatus(null);
@@ -452,11 +458,44 @@ export function TradeAssistant({ visible = true }: { visible?: boolean }) {
 
     let streamMsgId: number | null = null;
     let receivedAny = false;
+    let review: ReturnType<typeof reviewDraft> | undefined;
+    function clearOrder() {
+      if (pending) setMessages(prev=>prev.map(m=>m.order
+        ? {...m,order:undefined,content:m.order.symbol+' 模拟草案已关闭，未下单。'} : m));
+    }
 
     try {
-      const goal = parseGoal(content);
+      if (modelReady) {
+        const positions = manualPositions(usePaperStore.getState().positions);
+        let raw: unknown;
+        try {
+          raw = await requestIntent(useDeepSeekStore.getState(), {
+            activeSymbol:useMarketStore.getState().activeSymbol, positions,
+            history:messages.slice(-6).map(({role,content})=>({role,content:content.slice(0,450)})),
+            draft:pending, request:content,
+          }, controller.signal);
+        } catch {
+          if (controller.signal.aborted) return;
+          setStatus('intentError');
+          if (pending) return;
+        }
+        if (controller.signal.aborted) return;
+        if (pending && raw && typeof raw==='object' && 'action' in raw && raw.action==='REVIEW') {
+          review = reviewDraft(pending);
+        } else if (raw !== undefined) {
+          const intent = validateIntent(raw, useMarketStore.getState().contracts, positions);
+          if (intent) {
+            clearOrder();
+            const reply: Message = {id:nextId.current++,role:'assistant',...intent};
+            setMessages(previous => [...previous,reply].slice(-40));
+            return;
+          }
+        }
+      }
+      if (!review) clearOrder();
+      const goal = review ? undefined : parseGoal(content);
       const progress = /目标.*(进度|完成|还差|剩余|复盘|怎么样)|离目标|复盘.*目标|还差.*目标/.test(content);
-      if (goal !== undefined || progress) {
+      if (!review && (goal !== undefined || progress)) {
         const state = useAutoTraderStore.getState();
         const today = goalStatus(state.goal, state.config, usePaperStore.getState());
         const reply: Message = {
@@ -472,14 +511,14 @@ ${today.reason || (state.running ? '目标交易运行中' : '目标交易已停
         return;
       }
       const selection = usePositionSelection.getState();
-      const explanation = entryExplanation(content, usePaperStore.getState(), selection, language);
+      const explanation = !review && entryExplanation(content, usePaperStore.getState(), selection, language);
       if (explanation) {
         const reply: Message = { id: nextId.current++, role: 'assistant', content: explanation };
         setMessages((previous) => [...previous, reply].slice(-40));
         return;
       }
       let chart: ChartSnapshot | undefined;
-      const chartReply = await useChartBridge.getState().run?.(content, controller.signal, (chunk) => {
+      const chartReply = !review && await useChartBridge.getState().run?.(content, controller.signal, (chunk) => {
         if (controller.signal.aborted) return;
         receivedAny = true;
         if (streamMsgId === null) {
@@ -515,6 +554,8 @@ ${today.reason || (state.running ? '目标交易运行中' : '目标交易已停
         }
         return;
       }
+      const analysis = await review;
+      if (controller.signal.aborted) return;
       const snapshot = makeTradeAssistantSnapshot(content);
       if (modelReady) {
         streamMsgId = nextId.current++;
@@ -525,7 +566,7 @@ ${today.reason || (state.running ? '目标交易运行中' : '目标交易已停
         try {
           const finalAnswer = await askDeepSeekAboutTrades(
             conversation.map(({ role, content: c }) => ({ role, content: c })),
-            snapshot,
+            analysis?.context ?? snapshot,
             language,
             controller.signal,
             (chunk) => {
@@ -553,7 +594,7 @@ ${today.reason || (state.running ? '目标交易运行中' : '目标交易已停
             );
           } else {
             setStatus('fallback');
-            const fallback = localTradeAssistantReply(content, snapshot, language);
+            const fallback = analysis?.fallback ?? localTradeAssistantReply(content, snapshot, language);
             setMessages((previous) =>
               previous.map((m) => (m.id === id ? { ...m, content: fallback, streaming: false } : m)),
             );
@@ -841,6 +882,15 @@ ${today.reason || (state.running ? '目标交易运行中' : '目标交易已停
                         </span>
                       )}
                       <div className="min-w-0 flex-1 space-y-2 text-[12.5px]">
+                        {message.order && (
+                          <fieldset data-order-card disabled={waiting} className="min-w-0">
+                          <QuickOrderCard order={message.order} onEdit={order =>
+                            setMessages(prev=>prev.map(m=>m.id===message.id ? {...m,order} : m))} onDone={content =>
+                            setMessages(prev => prev.map(m => m.id === message.id
+                              ? { ...m, order: undefined, content } : m))}
+                          />
+                          </fieldset>
+                        )}
                         {message.goal && index === messages.length - 1 && (
                           <GoalEditor assistant goal={message.goal} expires={message.expires} onDone={result =>
                             setMessages(prev => prev.map(m => m.id === message.id
@@ -893,6 +943,9 @@ ${today.reason || (state.running ? '目标交易运行中' : '目标交易已停
                   <span className="text-[11.5px]">正在读取盘面与快照…</span>
                 </div>
               )}
+              {status === 'intentError' && <p role="status" className="pl-7 text-xs text-warning">
+                DeepSeek 意图识别失败，未提交订单。请检查模型配置或重试。
+              </p>}
               {status === 'fallback' && (
                 <p role="status" className="pl-7 text-[11px] text-muted-foreground">
                   DeepSeek 暂未响应，已切换为本地摘要。
@@ -911,6 +964,13 @@ ${today.reason || (state.running ? '目标交易运行中' : '目标交易已停
             </div>
 
             {/* 底部一体式输入舱：语音图标内联在发送按钮左侧，仅聆听/报错时轻巧浮现状态条 */}
+            {!waiting && messages.some(m=>m.order) && !messages.at(-1)?.order && (
+              <button type="button" className="mx-3 mb-2 rounded-md bg-secondary py-1.5 text-xs"
+                onClick={()=>list.current?.querySelector('fieldset[data-order-card]')?.scrollIntoView({block:'nearest'})}>
+                返回 {messages.find(m=>m.order)?.order?.symbol} 待确认草案
+              </button>
+            )}
+            {!modelReady && <p className="px-4 pb-1 text-xs text-muted-foreground">对话下单需要在设置中配置并启用 DeepSeek。</p>}
             <form onSubmit={submit} className="shrink-0 px-3 pb-3 pt-1">
               {voiceBanner && (
                 <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] text-muted-foreground">

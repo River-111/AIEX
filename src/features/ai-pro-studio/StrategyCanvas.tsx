@@ -112,11 +112,11 @@ export function StrategyCanvas({
     <section className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
       {/* 顶部画布工具栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2">
-        <div className="flex items-center gap-2">
-          <Workflow className="h-4 w-4 text-ai" />
+        <div className="flex flex-wrap items-center gap-2">
+          <Workflow className="h-4 w-4 text-foreground" />
           <span className="text-xs font-semibold text-foreground">可视化策略画布</span>
-          <span className="rounded bg-ai/15 px-2 py-0.5 text-[10px] font-medium text-ai">
-            {executionType === 'ONE_SHOT' ? '单笔交易 · 触发一次即结束' : '连续交易 · 循环监听信号'}
+          <span className="rounded bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground">
+            {executionType === 'ONE_SHOT' ? '单笔交易' : '连续交易'}
           </span>
         </div>
 
@@ -127,7 +127,7 @@ export function StrategyCanvas({
               type="button"
               onClick={() => setDryRunStep(0)}
               disabled={dryRunStep >= 0}
-              className="inline-flex items-center gap-1 rounded-md bg-ai/15 px-2 py-0.5 font-medium text-ai ring-1 ring-ai/30 hover:bg-ai/25 disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 font-medium text-foreground ring-1 ring-border hover:bg-accent disabled:opacity-60 cursor-pointer"
               title="逐节点高亮模拟策略执行链路"
             >
               <Sparkles className="h-3 w-3" />
@@ -156,26 +156,26 @@ export function StrategyCanvas({
 
           {strategy.needsReapproval && (
             <span className="rounded bg-warning/15 px-2 py-0.5 font-medium text-warning ring-1 ring-warning/30">
-              逻辑已变更 · 需重新审批
+              修改后需重新审批
             </span>
           )}
         </div>
       </div>
 
       {/* 中间主体区 */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]">
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="grid min-h-full grid-cols-1 @[760px]/studio:h-full @[760px]/studio:grid-cols-[minmax(0,1fr)_310px]">
             {/* 左侧：可视化节点画布 */}
-            <div className="flex flex-col overflow-y-auto bg-background/50 p-4">
+            <div className="flex min-w-0 flex-col overflow-y-auto bg-background/50 p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>点击模块实时调参 · 节点自动校验全局风控护栏</span>
+                <span>选择节点编辑参数</span>
                 <button
                   type="button"
                   onClick={() => {
                     setActiveSymbol(strategy.symbol);
                     openDesk('chart');
                   }}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 font-tabular text-foreground hover:text-ai cursor-pointer"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 font-tabular text-foreground hover:text-foreground cursor-pointer"
                 >
                   <span>
                     {strategy.symbol} 现价{' '}
@@ -211,7 +211,7 @@ export function StrategyCanvas({
                               isDryPassed || isDryActive
                                 ? 'var(--buy)'
                                 : node.enabled
-                                  ? 'var(--ai)'
+                                  ? 'var(--muted-foreground)'
                                   : 'var(--border)'
                             }
                             strokeWidth={isDryActive ? '2.5' : '2'}
@@ -224,7 +224,7 @@ export function StrategyCanvas({
                               isDryPassed || isDryActive
                                 ? 'var(--buy)'
                                 : node.enabled
-                                  ? 'var(--ai)'
+                                  ? 'var(--muted-foreground)'
                                   : 'var(--border)'
                             }
                           />
@@ -245,7 +245,7 @@ export function StrategyCanvas({
                             : warn
                               ? 'border-sell/70 bg-card ring-1 ring-sell/30'
                               : isSelected
-                                ? 'border-ai bg-card ring-1 ring-ai/40 shadow-lg'
+                                ? 'border-ring bg-card ring-1 ring-border shadow-lg'
                                 : 'border-border bg-card/80 hover:border-ring',
                           !node.enabled && 'opacity-55'
                         )}
@@ -260,7 +260,7 @@ export function StrategyCanvas({
                                   : node.kind === 'EXIT_GUARD'
                                     ? 'bg-buy/10 text-buy ring-buy/30'
                                     : node.kind === 'AI_RISK_FILTER'
-                                      ? 'bg-ai/15 text-ai ring-ai/30'
+                                      ? 'bg-secondary text-foreground ring-border'
                                       : node.kind === 'EXECUTION'
                                         ? 'bg-warning/15 text-warning ring-warning/30'
                                         : 'bg-secondary text-foreground ring-border'
@@ -324,7 +324,7 @@ export function StrategyCanvas({
                         )}
 
                         {node.annotation && (
-                          <div className="mt-2 rounded-md bg-ai/10 px-2 py-1 text-[10px] text-ai">
+                          <div className="mt-2 rounded-md bg-secondary px-2 py-1 text-[10px] text-foreground">
                             批注指令：{node.annotation}
                           </div>
                         )}
@@ -336,11 +336,11 @@ export function StrategyCanvas({
             </div>
 
             {/* 右侧：模块参数检查器 (Inspector) */}
-            <aside className="flex min-h-0 flex-col border-t border-border bg-card lg:border-t-0 lg:border-l">
+            <aside className="flex min-h-0 flex-col border-t border-border bg-card @[760px]/studio:border-t-0 @[760px]/studio:border-l">
               <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
                 <div>
                   <div className="text-xs font-semibold text-foreground">{selectedNode.title}</div>
-                  <div className="text-[11px] text-muted-foreground">模块参数配置 · 实时编译</div>
+                  <div className="text-[11px] text-muted-foreground">节点参数</div>
                 </div>
                 {selectedNode.optional && (
                   <button
@@ -437,7 +437,7 @@ export function StrategyCanvas({
 
       {/* 底部步骤导航 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2.5">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onBackToCreate}

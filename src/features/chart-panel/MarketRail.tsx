@@ -6,7 +6,8 @@ import { quotePrice } from './quotePrice';
 import type { Editor } from './workflowLibrary';
 import { DeskPanels } from './DeskPanels';
 import type { DeskLayout } from './deskLayout';
-import { AssetDetail } from './AssetDetail';
+import { AssetDetail, assetSources } from './AssetDetail';
+import { AssetNews } from './AssetNews';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Search, Star } from 'lucide-react';
 import { useMarketStore } from '@/shared/binance/marketStore';
@@ -14,7 +15,8 @@ import { readSnapshot, saveSnapshot } from '@/shared/binance/displayCache';
 import { fetchBinancePublicJson, restDelay } from '@/shared/binance/publicRest';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn } from '@/shared/lib/cn';
-import { MarketSummary, SpotPanel, useSnapshots } from './OtherMarkets';
+import { MarketSummary, useSnapshots } from './OtherMarkets';
+import { CashTradingPanel } from './CashTradingPanel';
 import { CRYPTO_ASSETS, SPOT_ASSETS, STOCK_ASSETS, type ChartAsset } from './chartAssets';
 
 const categories = { crypto: '永续合约', spot: '现货', stock: '股票' };
@@ -229,9 +231,11 @@ export function MarketRail({
       window.clearTimeout(timer);
     };
   }, [visible, category, asset.category]);
-  const { quotes: stocks, pending: stockPending } = useSnapshots('stock', visible && (category === 'stock' || asset.category === 'stock'));
-  const { quotes: spots, pending: spotPending } = useSnapshots('spot', visible && (category === 'spot' || asset.category === 'spot'));
-  const snapshot = asset.category === 'spot' ? spots[asset.id] : stocks[asset.id];
+  const { quotes: stocks, pending: stockPending, refresh: reloadStocks } = useSnapshots('stock', visible && (category === 'stock' || asset.category === 'stock'));
+  const { quotes: spots, pending: spotPending, refresh: reloadSpots } = useSnapshots('spot', visible && (category === 'spot' || asset.category === 'spot'));
+  const cashQuotes = asset.category === 'spot' ? spots : stocks;
+  const refresh = asset.category === 'spot' ? reloadSpots : reloadStocks;
+  const snapshot = cashQuotes[asset.id];
   function quote(a: ChartAsset): Quote | undefined {
     if (a.category === 'stock') return stocks[a.id];
     if (a.category === 'spot') return spots[a.id];
@@ -389,7 +393,7 @@ export function MarketRail({
       {asset.category === 'spot'
         ? '此模块不支持现货，请在交易中使用模拟市价买卖。'
         : asset.category === 'stock'
-          ? '美股仅支持行情与看图。'
+          ? '此模块不支持股票，请在交易中使用模拟市价买卖。'
           : '当前标的仅支持看图。请选择 BTC、ETH 或 SOL 进行模拟交易。'}
     </p>
   );
@@ -420,39 +424,28 @@ export function MarketRail({
         ...extras,
         chart,
         ...(asset.category === 'crypto'
-          ? {}
+          ? { positions, trade: trade ?? unsupported }
           : {
               orderbook: unsupported,
               recentTrades: unsupported,
-              orders: unsupported,
-              history:
-                asset.category === 'spot' ? (
-                  <SpotPanel asset={asset} q={snapshot} view="history" />
-                ) : (
-                  unsupported
-                ),
+              orders: <p className="p-5 text-muted-foreground">模拟市价单直接成交，没有待成交委托。</p>,
+              history: <CashTradingPanel asset={asset} quotes={cashQuotes} view="history" refresh={refresh} />,
+              positions: <CashTradingPanel asset={asset} quotes={cashQuotes} view="holdings" refresh={refresh} />,
+              trade: <CashTradingPanel key={asset.id} asset={asset} quotes={cashQuotes} view="trade" refresh={refresh} />,
             }),
-        positions:
-          asset.category === 'spot' ? (
-            <SpotPanel asset={asset} q={snapshot} view="holdings" />
-          ) : asset.category === 'stock' ? (
-            unsupported
-          ) : (
-            positions
-          ),
-        trade:
-          asset.category === 'spot' ? (
-            <SpotPanel key={asset.id} asset={asset} q={snapshot} view="trade" />
-          ) : (
-            (trade ?? unsupported)
-          ),
         ai: ai ?? unsupported,
         auto: auto ?? unsupported,
         detail:
           asset.category !== 'crypto' ? (
             !snapshot && (asset.category === 'spot' ? spotPending : stockPending)
               ? <PanelSkeleton shape="metrics" label="正在加载行情详情" />
-              : <MarketSummary asset={asset} q={snapshot} />
+              : <div className="min-h-0 flex-1 overflow-y-auto">
+                  <MarketSummary asset={asset} q={snapshot} refresh={refresh} />
+                  {asset.category === 'spot' && visible && <div className="border-t border-border px-4 py-3 text-[13px]">
+                    <AssetNews key={asset.id} coin={coin.replace(/^SPOT:/, '')} name={asset.nameZh}
+                      domain={assetSources[coin.replace(/^SPOT:/, '')]?.[1]} />
+                  </div>}
+                </div>
           ) : (
             <AssetDetail
               key={asset.id}

@@ -1,506 +1,238 @@
-import { useState } from 'react';
-import {
-  AlertOctagon,
-  ArrowLeftRight,
-  Ban,
-  CheckCircle2,
-  History,
-  Lock,
-  Plus,
-  RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
-  Wallet,
-} from 'lucide-react';
-import {
-  MAX_CONCURRENT_STRATEGIES,
-  MAX_SUB_ACCOUNTS,
-  useAiProStore,
-} from '@/shared/ai-pro/aiProStore';
-import type { SymbolCode } from '@/shared/binance/types';
+import { useShallow } from 'zustand/react/shallow';
+import { useEffect, useState } from 'react';
+import { ArrowLeftRight, CircleStop, History, Plus, ShieldCheck, Wallet, WalletCards } from 'lucide-react';
+import { MAX_SUB_ACCOUNTS, useAiProStore } from '@/shared/ai-pro/aiProStore';
+import { useMarketStore } from '@/shared/binance/marketStore';
 import { cn, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
-import { TransferModal } from './TransferModal';
+import { dailyNet } from '@/shared/paper-engine/accountRisk';
+import { calcOrderMargin, calcPositionMetrics, subAccountCash, usePaperStore } from '@/shared/paper-engine/paperStore';
+import { AccountDialog, TransferModal } from './TransferModal';
+import { Permissions, RiskControls, Switch, Whitelist } from './RiskControls';
 
-const ALL_SYMBOLS: SymbolCode[] = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
-
-export function AiAccountRiskPage() {
-  const mainAccountBalance = useAiProStore((s) => s.mainAccountBalance);
-  const subAccounts = useAiProStore((s) => s.subAccounts);
-  const deployments = useAiProStore((s) => s.deployments);
-  const permissions = useAiProStore((s) => s.permissions);
-  const guardrails = useAiProStore((s) => s.guardrails);
-  const killSwitchActive = useAiProStore((s) => s.killSwitchActive);
-  const auditLogs = useAiProStore((s) => s.auditLogs);
-
-  const createSubAccount = useAiProStore((s) => s.createSubAccount);
-  const updatePermissions = useAiProStore((s) => s.updatePermissions);
-  const updateGuardrails = useAiProStore((s) => s.updateGuardrails);
-  const toggleWhitelistSymbol = useAiProStore((s) => s.toggleWhitelistSymbol);
-  const triggerKillSwitch = useAiProStore((s) => s.triggerKillSwitch);
-  const resetKillSwitch = useAiProStore((s) => s.resetKillSwitch);
-
-  const [transferSubId, setTransferSubId] = useState<string | null>(null);
-  const [newSubName, setNewSubName] = useState('');
-  const [newSubFutures, setNewSubFutures] = useState(true);
-  const [subError, setSubError] = useState<string | null>(null);
-
-  const totalSubBalance = subAccounts.reduce((acc, a) => acc + a.balanceUsd, 0);
-  const totalSubPnl = subAccounts.reduce((acc, a) => acc + a.realizedPnlUsd, 0);
-  const activeDeployCount = deployments.filter((d) => d.status !== 'DEACTIVATED').length;
-
-  function handleCreateSub() {
-    setSubError(null);
-    const res = createSubAccount(
-      newSubName.trim() || `AI 策略子账户 #0${subAccounts.length + 1}`,
-      newSubFutures
-    );
-    if (!res.ok) {
-      setSubError(res.error ?? '创建失败');
-      return;
-    }
-    setNewSubName('');
-  }
-
+function CreateAccount({ done, close }: { done: (id: string) => void; close: () => void }) {
+  const create = useAiProStore(s => s.createSubAccount);
+  const [name, setName] = useState('');
+  const [allow, setAllow] = useState(true);
+  const [error, setError] = useState('');
   return (
-    <main className="flex h-full min-h-0 flex-col gap-3.5 overflow-y-auto p-3.5">
-      <p className="text-xs text-muted-foreground">策略子账户使用独立演示账本。划转仅改变下方余额，模拟订单由交易台 AI 账户撮合。紧急熔断将停止自动交易并平掉所有 AI 模拟仓位。</p>
-      {/* 顶部：资金隔离总览 + 全局紧急熔断 Kill Switch */}
-      <section className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-4 font-tabular">
-          <div>
-            <div className="text-[11px] text-muted-foreground">演示主账户可用余额</div>
-            <div className="mt-1 text-lg font-bold text-foreground">
-              {formatUsd(mainAccountBalance)} <span className="text-xs font-normal text-muted-foreground">USDT</span>
-            </div>
-            <div className="mt-0.5 text-[10px] text-buy">🔒 AI 无权直接读取或划拨</div>
-          </div>
+    <AccountDialog title="创建子账户" close={close}>
+      <form className="space-y-4" onSubmit={e => {
+        e.preventDefault();
+        const result = create(name, allow);
+        if (result.id) done(result.id);
+        else setError(result.error ?? '创建失败');
+      }}>
+        <label className="block">子账户名称
+          <input required maxLength={40} placeholder="例如 BTC 趋势策略" value={name}
+            onChange={e => { setName(e.target.value); setError(''); }}
+            className="mt-2 w-full rounded-lg border border-border bg-card px-3 py-2.5 text-sm outline-none focus:border-ring" />
+        </label>
+        <div className="flex items-center justify-between">允许合约交易
+          <Switch name="允许合约交易" checked={allow} toggle={() => setAllow(!allow)} />
+        </div>
+        <p className="leading-5 text-muted-foreground">初始余额为零。创建后可从主账户或 AI 交易账户划入资金。</p>
+        {error && <p role="alert" className="text-sell">{error}</p>}
+        <button className="w-full rounded-lg bg-primary py-2.5 font-semibold text-primary-foreground">创建子账户</button>
+      </form>
+    </AccountDialog>
+  );
+}
 
-          <div>
-            <div className="text-[11px] text-muted-foreground">AI 策略子账户总资产</div>
-            <div className="mt-1 text-lg font-bold text-ai">
-              {formatUsd(totalSubBalance)} <span className="text-xs font-normal text-muted-foreground">USDT</span>
+function AuditLog() {
+  const logs = useAiProStore(s => s.auditLogs);
+  const [expanded, expand] = useState(false);
+  const labels = { STRATEGY: '策略', TRANSFER: '账户', DEPLOY: '部署', RISK: '风控', KILL_SWITCH: '熔断' };
+  return (
+    <section className="rounded-xl border border-border bg-card px-5 py-4">
+      <div className="flex items-center justify-between">
+        <h2 className="flex items-center gap-2 text-sm font-semibold"><History size={16} />操作记录</h2>
+        {logs.length > 4 && <button onClick={() => expand(!expanded)}
+          className="text-muted-foreground hover:text-foreground">{expanded ? '收起' : '查看全部'}</button>}
+      </div>
+      {!logs.length && <div className="pt-5 text-muted-foreground">暂无账户操作记录</div>}
+      <ol className="mt-2 max-h-80 divide-y divide-border/60 overflow-y-auto">
+        {(expanded ? logs : logs.slice(0, 4)).map(log => (
+          <li key={log.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-3 last:pb-0">
+            <span className={cn('text-[11px] text-muted-foreground', log.severity === 'CRITICAL' && 'text-sell',
+              log.severity === 'WARNING' && 'text-warning')}>{labels[log.category]}</span>
+            <div className="min-w-0 flex-1 basis-40 break-words">
+              <div>{log.summary}</div>
+              {log.detail && <div className="mt-1 leading-5 text-muted-foreground">{log.detail}</div>}
             </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground">
-              {subAccounts.length} / {MAX_SUB_ACCOUNTS} 个独立子账户
+            <time className="text-[11px] text-muted-foreground font-tabular">{new Date(log.timestamp).toLocaleString()}</time>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function Funds({ transfer, create }: { transfer: (id: string) => void; create: () => void }) {
+  const main = usePaperStore(s => s.mainBalance);
+  const available = usePaperStore(s => s.availableBalance);
+  const reserved = usePaperStore(subAccountCash);
+  const accounts = usePaperStore(s => s.subAccounts);
+  const positions = usePaperStore(s => s.positions);
+  const orders = usePaperStore(s => s.openOrders);
+  const prices = useMarketStore(useShallow(s => positions.map(p => {
+    const quote = s.tickers[p.symbol];
+    return quote?.lastPrice > 0 ? quote.lastPrice : quote?.markPrice;
+  })));
+  const toggle = useAiProStore(s => s.setSubFutures);
+  const deployments = useAiProStore(s => s.deployments);
+  const settlement = usePaperStore(s => s.dailySettlement);
+  const dailyLimit = useAiProStore(s => s.guardrails.maxDailyLossUsd);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const today = dailyNet(settlement, now);
+  const usage = Math.min(100, Math.max(0, -today / dailyLimit * 100));
+  const frozen = orders.reduce((sum, o) => sum + calcOrderMargin(o), 0);
+  const margin = positions.reduce((sum, p) => sum + p.margin, 0);
+  const unrealized = positions.reduce((sum, p, index) =>
+    sum + calcPositionMetrics(p, prices[index]).unrealizedPnl, 0);
+  const equity = available + reserved + frozen + margin + unrealized;
+  return (
+    <>
+      <section className="@container/funds overflow-hidden rounded-xl border border-border bg-card font-tabular">
+        <div className="grid gap-5 p-5 @[540px]/funds:grid-cols-[1fr_1fr]">
+          <div>
+            <h2 className="mb-2 flex items-center gap-1.5 text-muted-foreground"><Wallet size={15} />AI 交易账户权益 · USDT</h2>
+            <div className="text-2xl font-semibold tracking-tight @[540px]/funds:text-[28px]">{formatUsd(equity)}</div>
+            <div className="mt-2 text-muted-foreground">未实现盈亏
+              <span className={cn('ml-2', unrealized > 0 ? 'text-buy' : unrealized < 0 ? 'text-sell' : 'text-foreground')}>
+                {formatSignedUsd(unrealized)}
+              </span>
             </div>
           </div>
-
-          <div>
-            <div className="text-[11px] text-muted-foreground">AI 子账户累计已实现盈亏</div>
-            <div
-              className={cn(
-                'mt-1 text-lg font-bold',
-                totalSubPnl >= 0 ? 'text-buy' : 'text-sell'
-              )}
-            >
-              {formatSignedUsd(totalSubPnl)} <span className="text-xs font-normal">U</span>
+          <div className="space-y-2 self-center">
+            <div className="flex justify-between gap-2 text-muted-foreground">
+              <span>今日已实现盈亏 · 全市场</span><span className="text-[11px]">UTC</span>
             </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground">盈亏独立结算核算</div>
-          </div>
-
-          <div>
-            <div className="text-[11px] text-muted-foreground">运行中策略配额</div>
-            <div className="mt-1 text-lg font-bold text-foreground">
-              {activeDeployCount} / {MAX_CONCURRENT_STRATEGIES}
+            <div className={cn('text-lg font-semibold', today > 0 && 'text-buy', today < 0 && 'text-sell')}>{formatSignedUsd(today)}</div>
+            <div className="h-1 overflow-hidden rounded-full bg-secondary">
+              <div className={cn('h-full rounded-full', usage >= 100 ? 'bg-sell' : 'bg-warning')} style={{ width: usage + '%' }} />
             </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground">包含已暂停的实例</div>
+            <div className="flex flex-wrap justify-between gap-1 text-[11px] text-muted-foreground">
+              <span>{usage >= 100 ? '已暂停新增交易' : '日亏额度使用 ' + usage.toFixed(1) + '%'}</span>
+              <span>上限 {formatUsd(dailyLimit)} U</span>
+            </div>
           </div>
         </div>
-
-        {/* 全局紧急熔断卡 */}
-        <div
-          className={cn(
-            'flex flex-col justify-between rounded-xl border p-4',
-            killSwitchActive
-              ? 'border-sell bg-sell/10'
-              : 'border-border bg-card'
-          )}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                <AlertOctagon className={cn('h-4 w-4', killSwitchActive ? 'text-sell' : 'text-warning')} />
-                全局紧急熔断 (Kill Switch)
-              </div>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                绕过 AI 模型直接底层熔断：立即暂停所有策略，市价平掉 AI 持仓并撤销全部 AI 挂单。
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-3">
-            {killSwitchActive ? (
-              <button
-                type="button"
-                onClick={resetKillSwitch}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-secondary px-3 py-2 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-accent cursor-pointer"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                手动解除熔断保护
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => triggerKillSwitch('用户在 AI 账户与风控中心触发紧急熔断')}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sell px-3 py-2 text-xs font-semibold text-sell-foreground hover:opacity-90 cursor-pointer"
-              >
-                <AlertOctagon className="h-3.5 w-3.5" />
-                一键紧急熔断（停止所有 AI 交易）
-              </button>
-            )}
-          </div>
+        <dl className="grid grid-cols-2 gap-4 border-y border-border/70 bg-muted/40 px-5 py-4 @[540px]/funds:grid-cols-4">
+          {[['AI 账户可用', available], ['子账户可用', reserved], ['持仓保证金', margin], ['挂单冻结', frozen]].map(([label, value]) =>
+            <div key={label}><dt className="text-muted-foreground">{label}</dt>
+              <dd className="mt-1.5 text-sm font-medium">{formatUsd(Number(value))}</dd>
+            </div>)}
+        </dl>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+          <span className="text-muted-foreground">主账户余额 <b className="ml-1 text-sm font-medium text-foreground">{formatUsd(main)} USDT</b></span>
+          <button type="button" onClick={() => transfer('AI')} className="inline-flex items-center gap-1.5 rounded-lg bg-secondary px-3 py-2 font-medium hover:bg-accent">
+            <ArrowLeftRight size={13} />资金划转
+          </button>
         </div>
       </section>
-
-      {/* 中段：独立 AI 策略子账户管理 */}
-      <section className="rounded-xl border border-border bg-card p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-              <Wallet className="h-4 w-4 text-ai" />
-              专属 AI 策略子账户（独立模拟 · 仅限手动划转）
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              子账户仅用于模拟资金分配与权限管理，不支持提现。
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              value={newSubName}
-              onChange={(e) => setNewSubName(e.target.value)}
-              placeholder="新子账户名称..."
-              className="w-40 rounded-lg border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground"
-            />
-            <label className="inline-flex items-center gap-1 text-xs text-muted-foreground cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newSubFutures}
-                onChange={(e) => setNewSubFutures(e.target.checked)}
-                className="accent-warning"
-              />
-              允许合约
-            </label>
-            <button
-              type="button"
-              onClick={handleCreateSub}
-              className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              创建子账户
-            </button>
-          </div>
+      <section className="@container/funds rounded-xl border border-border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">策略子账户
+            <span className="text-xs font-normal text-muted-foreground font-tabular">{accounts.length} / {MAX_SUB_ACCOUNTS}</span>
+          </h2>
+          <button type="button" onClick={create} disabled={accounts.length >= MAX_SUB_ACCOUNTS}
+            className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-2 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40">
+            <Plus size={14} />创建子账户
+          </button>
         </div>
-
-        {subError && <div className="mb-3 text-xs text-sell">{subError}</div>}
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {subAccounts.map((acc) => {
-            const free = Math.max(0, acc.balanceUsd - acc.allocatedUsd);
+        {!accounts.length && (
+          <div className="flex flex-col items-center gap-2 pb-5 pt-8 text-center">
+            <WalletCards className="mb-1 text-muted-foreground" size={25} strokeWidth={1.5} />
+            <h3 className="text-sm font-medium">还没有子账户</h3>
+            <p className="leading-5 text-muted-foreground">为不同策略分配资金，独立核算保证金和盈亏。</p>
+          </div>
+        )}
+        <div className="divide-y divide-border">
+          {accounts.map(account => {
+            const occupied = positions.filter(p => p.subAccountId === account.id).reduce((sum, p) => sum + p.margin, 0)
+              + orders.filter(o => o.subAccountId === account.id).reduce((sum, o) => sum + calcOrderMargin(o), 0);
+            const count = deployments.filter(d => d.subAccountId === account.id && d.status === 'RUNNING').length;
             return (
-              <div
-                key={acc.id}
-                className="flex flex-col justify-between rounded-xl border border-border bg-muted/30 p-3.5"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="text-xs font-semibold text-foreground">{acc.name}</div>
-                    <span className="inline-flex items-center gap-1 rounded bg-sell/10 px-1.5 py-0.5 text-[10px] font-medium text-sell ring-1 ring-sell/25">
-                      <Ban className="h-2.5 w-2.5" />
-                      禁止提现
-                    </span>
-                  </div>
-
-                  <div className="mt-3 grid grid-cols-2 gap-2 font-tabular">
-                    <div>
-                      <div className="text-[10px] text-muted-foreground">子账户总余额</div>
-                      <div className="text-sm font-bold text-foreground">
-                        {formatUsd(acc.balanceUsd)} U
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-muted-foreground">已占用 / 可转出</div>
-                      <div className="text-xs font-medium text-foreground">
-                        {formatUsd(acc.allocatedUsd)} / <span className="text-buy">{formatUsd(free)}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10px]">
-                    <span className="rounded bg-buy/10 px-1.5 py-0.5 text-buy">现货：开启</span>
-                    <span
-                      className={cn(
-                        'rounded px-1.5 py-0.5',
-                        acc.allowFutures
-                          ? 'bg-warning/15 text-warning'
-                          : 'bg-muted text-muted-foreground'
-                      )}
-                    >
-                      永续合约：{acc.allowFutures ? '已授权' : '关闭'}
-                    </span>
-                  </div>
+              <div key={account.id} className="grid items-center gap-4 py-4 last:pb-0 @[640px]/funds:grid-cols-[1fr_2fr_auto]">
+                <div className="min-w-0">
+                  <h3 translate="no" title={account.name} className="truncate text-sm font-medium">{account.name}</h3>
+                  <span className="mt-1 block text-[11px] text-muted-foreground">{count} 个策略运行中</span>
                 </div>
-
-                <div className="mt-3 border-t border-border pt-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setTransferSubId(acc.id)}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-                  >
-                    <ArrowLeftRight className="h-3.5 w-3.5 text-buy" />
-                    手动划转资金（转入 / 转出）
-                  </button>
+                <dl className="grid grid-cols-3 gap-2 font-tabular">
+                  <div><dt className="text-muted-foreground">可用</dt><dd className="mt-1">{formatUsd(account.balanceUsd)}</dd></div>
+                  <div><dt className="text-muted-foreground">占用</dt><dd className="mt-1">{formatUsd(occupied)}</dd></div>
+                  <div><dt className="text-muted-foreground">已实现盈亏</dt>
+                    <dd className={cn('mt-1', account.realizedPnlUsd > 0 && 'text-buy', account.realizedPnlUsd < 0 && 'text-sell')}>
+                      {formatSignedUsd(account.realizedPnlUsd)}
+                    </dd>
+                  </div>
+                </dl>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">合约
+                    <Switch name={account.name + ' 合约权限'} checked={account.allowFutures}
+                      toggle={() => toggle(account.id, !account.allowFutures)} />
+                  </span>
+                  <button onClick={() => transfer(account.id)} className="rounded-lg border border-border px-3 py-1.5 hover:bg-secondary">划转</button>
                 </div>
               </div>
             );
           })}
         </div>
       </section>
+    </>
+  );
+}
 
-      {/* 下段：五层权限矩阵 + 六道硬风控护栏 */}
-      <section className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
-        {/* 权限矩阵 */}
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="mb-3 flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-buy" />
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">
-                AI 权限隔离矩阵（分析建议权与交易执行权严格分离）
-              </h2>
-              <p className="text-[11px] text-muted-foreground">
-                每类权限独立颗粒度授权，高风险合约权限需显式二次确认
-              </p>
-            </div>
+export function AiAccountRiskPage() {
+  const halted = useAiProStore(s => s.killSwitchActive);
+  const [dialog, open] = useState<'create' | 'halt' | 'transfer'>();
+  const [target, setTarget] = useState('AI');
+  const close = () => open(undefined);
+  const transfer = (id: string) => { setTarget(id); open('transfer'); };
+  return (
+    <main className="@container/risk h-full min-h-0 overflow-y-auto bg-background/60 text-xs text-foreground">
+      <div className="mx-auto max-w-[1340px] space-y-4 p-3 @[680px]/risk:p-6">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+            <ShieldCheck size={21} />账户总览
+            <span className="border-l border-border pl-3 text-xs font-normal text-muted-foreground">模拟交易</span>
+          </h1>
+          <button onClick={() => open('halt')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sell/35 px-3 py-2 font-medium text-sell hover:bg-sell/10">
+            <CircleStop size={15} />{halted ? '解除 AI 熔断' : '紧急熔断'}
+          </button>
+        </header>
+        {halted && <p role="status" className="rounded-lg bg-sell/10 p-3 text-sell">AI 交易已熔断，解除后需手动恢复策略。</p>}
+        <div className="grid items-start gap-4 @[940px]/risk:grid-cols-[minmax(0,1.65fr)_minmax(365px,1fr)]">
+          <div className="contents @[940px]/risk:grid @[940px]/risk:min-w-0 @[940px]/risk:gap-4">
+            <Funds transfer={transfer} create={() => open('create')} />
+            <div className="order-last"><AuditLog /></div>
           </div>
-
-          <div className="space-y-2 text-xs">
-            <div className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2.5">
-              <div>
-                <div className="font-medium text-foreground">L1 · 市场行情与研判读取</div>
-                <div className="text-[11px] text-muted-foreground">仅用于 K 线、盘口、快讯与机会洞察分析</div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  updatePermissions({ allowMarketAnalysis: !permissions.allowMarketAnalysis })
-                }
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-[11px] font-medium ring-1 cursor-pointer',
-                  permissions.allowMarketAnalysis
-                    ? 'bg-buy/15 text-buy ring-buy/30'
-                    : 'bg-muted text-muted-foreground ring-border'
-                )}
-              >
-                {permissions.allowMarketAnalysis ? '已开启' : '已关闭'}
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2.5">
-              <div>
-                <div className="font-medium text-foreground">L2 · 现货交易执行权限</div>
-                <div className="text-[11px] text-muted-foreground">无杠杆现货买卖，仅限专属子账户余额内</div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  updatePermissions({ allowSpotTrading: !permissions.allowSpotTrading })
-                }
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-[11px] font-medium ring-1 cursor-pointer',
-                  permissions.allowSpotTrading
-                    ? 'bg-buy/15 text-buy ring-buy/30'
-                    : 'bg-muted text-muted-foreground ring-border'
-                )}
-              >
-                {permissions.allowSpotTrading ? '已开启' : '已关闭'}
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
-              <div>
-                <div className="font-medium text-warning">L3 · USDS-M 永续合约交易权限（高风险）</div>
-                <div className="text-[11px] text-muted-foreground">支持杠杆开多/开空与止盈止损，部署实盘需二次确认</div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  updatePermissions({
-                    allowFuturesTrading: !permissions.allowFuturesTrading,
-                    futuresConfirmed: !permissions.allowFuturesTrading,
-                  })
-                }
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-[11px] font-medium ring-1 cursor-pointer',
-                  permissions.allowFuturesTrading
-                    ? 'bg-warning/20 text-warning ring-warning/40'
-                    : 'bg-muted text-muted-foreground ring-border'
-                )}
-              >
-                {permissions.allowFuturesTrading ? '已授权' : '已关闭'}
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border border-sell/30 bg-sell/5 px-3 py-2.5">
-              <div>
-                <div className="flex items-center gap-1.5 font-medium text-sell">
-                  <Lock className="h-3.5 w-3.5" />
-                  L4 · 外部地址提现 & 主账户资金划出
-                </div>
-                <div className="text-[11px] text-muted-foreground">
-                  底层代码永久硬锁死（不可开启），彻底杜绝 AI 越权转移资产
-                </div>
-              </div>
-              <span className="rounded-md bg-sell/15 px-2.5 py-1 text-[11px] font-semibold text-sell ring-1 ring-sell/30">
-                永久物理禁止
-              </span>
-            </div>
+          <div className="@container grid min-w-0 gap-4">
+            <RiskControls />
+            <Whitelist />
+            <Permissions />
           </div>
         </div>
-
-        {/* 硬风控护栏 */}
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="mb-3 flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 text-warning" />
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">
-                策略风控限额
-              </h2>
-              <p className="text-[11px] text-muted-foreground">
-                用于策略工作室的审批和本地模拟执行
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 text-xs font-tabular">
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">单笔最大名义金额 (USDT)</span>
-              <input
-                type="number"
-                step={500}
-                value={guardrails.maxSingleOrderUsd}
-                onChange={(e) =>
-                  updateGuardrails({ maxSingleOrderUsd: Math.max(100, Number(e.target.value)) })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
-
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">全局单日最大亏损熔断 (USDT)</span>
-              <input
-                type="number"
-                step={100}
-                value={guardrails.maxDailyLossUsd}
-                onChange={(e) =>
-                  updateGuardrails({ maxDailyLossUsd: Math.max(50, Number(e.target.value)) })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
-
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">全局杠杆上限 (≤ 20x)</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={guardrails.maxLeverage}
-                onChange={(e) =>
-                  updateGuardrails({
-                    maxLeverage: Math.min(20, Math.max(1, Number(e.target.value))),
-                  })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
-
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">防胖手指最大价格偏离 (%)</span>
-              <input
-                type="number"
-                step={0.1}
-                min={0.2}
-                max={5}
-                value={guardrails.maxPriceDeviationPct}
-                onChange={(e) =>
-                  updateGuardrails({
-                    maxPriceDeviationPct: Math.min(5, Math.max(0.2, Number(e.target.value))),
-                  })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
-          </div>
-
-          <div className="mt-3 rounded-lg border border-border bg-muted/30 p-2.5">
-            <div className="mb-1.5 text-[11px] text-muted-foreground">允许 AI 交易币种白名单</div>
-            <div className="flex flex-wrap gap-2">
-              {ALL_SYMBOLS.map((sym) => {
-                const active = guardrails.symbolWhitelist.includes(sym);
-                return (
-                  <button
-                    key={sym}
-                    type="button"
-                    onClick={() => toggleWhitelistSymbol(sym)}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ring-1 transition-colors cursor-pointer',
-                      active
-                        ? 'bg-buy/15 text-buy ring-buy/30'
-                        : 'bg-card text-muted-foreground ring-border'
-                    )}
-                  >
-                    {active && <CheckCircle2 className="h-3 w-3" />}
-                    {sym}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+      </div>
+      {dialog === 'transfer' && <TransferModal target={target} close={close} />}
+      {dialog === 'create' && <CreateAccount done={transfer} close={close} />}
+      {dialog === 'halt' && <AccountDialog title={halted ? '解除 AI 熔断' : '紧急熔断'} close={close}>
+        <p className="mb-5 leading-5 text-muted-foreground">{halted ? '解除后需手动恢复策略。' : '将停止自动交易，暂停全部 AI 策略，撤销 AI 挂单并平掉 AI 仓位。无报价的仓位将在行情恢复后平仓。'}</p>
+        <div className="flex justify-end gap-2">
+          <button onClick={close} className="rounded-lg bg-secondary px-4 py-2">取消</button>
+          <button onClick={() => {
+            const ai = useAiProStore.getState();
+            if (halted) ai.resetKillSwitch();
+            else ai.triggerKillSwitch();
+            close();
+          }} className="rounded-lg bg-sell px-4 py-2 font-medium text-sell-foreground">{halted ? '确认解除' : '确认熔断'}</button>
         </div>
-      </section>
-
-      {/* 底部：安全与操作审计日志 */}
-      <section className="rounded-xl border border-border bg-card p-4">
-        <div className="mb-2.5 flex items-center gap-2">
-          <History className="h-4 w-4 text-muted-foreground" />
-          <h2 className="text-sm font-semibold text-foreground">AI 交易安全审计日志</h2>
-        </div>
-
-        <div className="max-h-52 space-y-1.5 overflow-y-auto text-xs">
-          {auditLogs.map((log) => (
-            <div
-              key={log.id}
-              className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2"
-            >
-              <div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      'rounded px-1.5 py-0.5 text-[10px] font-semibold',
-                      log.severity === 'CRITICAL' && 'bg-sell/15 text-sell',
-                      log.severity === 'WARNING' && 'bg-warning/15 text-warning',
-                      log.severity === 'INFO' && 'bg-secondary text-foreground'
-                    )}
-                  >
-                    {log.category}
-                  </span>
-                  <span className="font-medium text-foreground">{log.summary}</span>
-                </div>
-                {log.detail && (
-                  <div className="mt-0.5 text-[11px] text-muted-foreground">{log.detail}</div>
-                )}
-              </div>
-              <span className="text-[11px] text-muted-foreground font-tabular">
-                {new Date(log.timestamp).toLocaleString()}
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {transferSubId && (
-        <TransferModal subAccountId={transferSubId} onClose={() => setTransferSubId(null)} />
-      )}
+      </AccountDialog>}
     </main>
   );
 }

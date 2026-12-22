@@ -1,6 +1,7 @@
 import { PanelSkeleton } from '@/shared/ui/PanelSkeleton';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { OpenPaneMenu } from './PaneContextMenu';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AreaSeries,
   BarSeries,
@@ -92,7 +93,7 @@ export function BinanceChart({
   const shown = useRef<{ symbol: string; interval: BinanceChartInterval } | null>(null);
   const [displayed, setDisplayed] = useState(shown.current);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [status, setStatus] = useState<'loading' | 'available' | 'stale' | 'unavailable' | 'syncing' | 'gap'>('loading');
+  const [status, setStatus] = useState<'loading' | 'available' | 'stale' | 'unavailable'>('loading');
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -211,6 +212,7 @@ export function BinanceChart({
     };
   }, [positionsOverlay, positionSeries]);
 
+  const openPaneMenu = useContext(OpenPaneMenu);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
 
@@ -370,9 +372,7 @@ export function BinanceChart({
   const changing = displayed?.symbol === symbol && displayed.interval !== interval;
   const failed = status === 'unavailable' || status === 'stale';
   let notice = '';
-  if (status === 'gap') notice = '逐笔成交未能完整补齐，已继续监控新成交，历史触发可能遗漏';
-  else if (status === 'syncing') notice = '正在补齐逐笔成交…';
-  else if (failed) notice = displayed ? '行情暂不可用，显示上次 K 线' : '暂时无法获取 K 线数据';
+  if (failed) notice = displayed ? '行情暂不可用，显示上次 K 线' : '暂时无法获取 K 线数据';
   else if (!displayed) notice = '正在加载币安 K 线…';
   else if (changing) notice = `正在切换到 ${interval}…`;
 
@@ -380,6 +380,10 @@ export function BinanceChart({
     <div className="absolute inset-0 bg-card">
       <div ref={hostRef} className="absolute inset-0" onContextMenu={event => {
         event.preventDefault();
+        if (openPaneMenu) {
+          openPaneMenu({ id: 'chart', x: event.clientX, y: event.clientY, restore: displayed ? restoreView : undefined });
+          return;
+        }
         if (!displayed) return;
         const rect = event.currentTarget.getBoundingClientRect();
         setMenu({
@@ -406,7 +410,6 @@ export function BinanceChart({
           displayed
             ? 'bottom-7 right-16 max-w-[80%] rounded-md border border-border bg-popover px-2 py-1'
             : 'inset-0 flex-col justify-center bg-card/90 px-4 text-center',
-          status === 'gap' && 'text-warning',
         )}>
           <span role="status">{changing && '显示 ' + displayed.interval + ' · '}{notice}</span>
           {failed && (

@@ -2,7 +2,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@ui-sdk/react/popover';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, Bot, ChevronDown, TrendingUp, Wallet } from 'lucide-react';
 import { cn, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
-import { usePaperStore } from '@/shared/paper-engine/paperStore';
+import { subAccountCash, usePaperStore } from '@/shared/paper-engine/paperStore';
 import { AccountTransferModal } from './AccountTransferModal';
 
 import { RETURN_SOURCES, summarizeTradeOrigins, type ReturnSource } from './tradeReturnBreakdown';
@@ -36,15 +36,18 @@ function formatDayLabel(dayKey: string, todayKey: string): string {
 
 export function EquityPnlPopover({
   compact,
+  hasPositions,
   totalEquity,
   frozenOrderMargin,
   totalUnrealizedPnl,
 }: {
   compact: boolean;
+  hasPositions: boolean;
   totalEquity: number;
   frozenOrderMargin: number;
   totalUnrealizedPnl: number;
 }) {
+  const subCash = usePaperStore(subAccountCash);
   const mainBalance = usePaperStore((s) => s.mainBalance);
   const availableBalance = usePaperStore((s) => s.availableBalance);
   const aiCapitalBase = usePaperStore((s) => s.aiCapitalBase);
@@ -197,7 +200,7 @@ export function EquityPnlPopover({
           <PopoverTrigger
             type="button"
             title="点击或悬停查看双账户资金、收益趋势与每日收益明细"
-            className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md cursor-pointer text-left"
+            className="flex min-w-0 items-center gap-2.5 whitespace-nowrap rounded-md cursor-pointer text-left"
           >
             <div className="flex items-center gap-1 text-xs">
               <span className="text-muted-foreground">AI 账户</span>
@@ -206,9 +209,10 @@ export function EquityPnlPopover({
             {!compact && <>
             {[
               { label: '已实现盈亏', value: history.realized },
-              { label: '未实现盈亏', value: totalUnrealizedPnl },
+              ...(hasPositions ? [{ label: '未实现盈亏', value: totalUnrealizedPnl }] : []),
             ].map(({ label, value }) => (
-              <div key={label} className="flex items-center gap-1 border-l border-border pl-2.5 text-xs">
+              <div key={label} className={cn("hidden items-center gap-1 border-l border-border pl-2.5 text-xs",
+                label === "已实现盈亏" ? "min-[1200px]:flex" : "min-[900px]:flex")}>
                 <span className="text-muted-foreground">{label}</span>
                 <span className={cn(
                   'font-tabular whitespace-nowrap text-[13px] font-semibold tracking-tight',
@@ -218,7 +222,7 @@ export function EquityPnlPopover({
                 </span>
               </div>
             ))}
-            <div className="flex items-center gap-1 border-l border-border pl-2.5 text-xs">
+            <div className="hidden items-center gap-1 border-l border-border pl-2.5 text-xs min-[1440px]:flex">
               <span className="text-muted-foreground">胜率</span>
               <span className="font-tabular text-[13px] font-semibold tracking-tight text-foreground">
                 {history.winRate}
@@ -235,13 +239,13 @@ export function EquityPnlPopover({
           </PopoverTrigger>
 
           {!compact && <>
-          <div className="h-3.5 w-px bg-secondary" />
+          <div className="hidden h-3.5 w-px bg-secondary sm:block" />
 
           <button
             type="button"
             onClick={openTransfer}
             title="主账户 ⇄ AI 交易账户 资金划转"
-            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-ai/15 px-2 py-0.5 text-[11px] font-medium text-ai ring-1 ring-ai/30 transition-colors hover:bg-ai/25 cursor-pointer"
+            className="hidden shrink-0 items-center gap-1 rounded-md bg-ai/15 px-2 py-0.5 text-[11px] font-medium text-ai ring-1 ring-ai/30 transition-colors hover:bg-ai/25 cursor-pointer sm:inline-flex"
           >
             <ArrowLeftRight className="h-3 w-3" />
             <span>划转</span>
@@ -296,6 +300,7 @@ export function EquityPnlPopover({
                   <div className="text-[9.5px] text-muted-foreground">
                     可用 {formatUsd(availableBalance)} U
                   </div>
+                  {subCash > 0 && <div className="text-[10px] text-muted-foreground">子账户可用 {formatUsd(subCash)} U</div>}
                   {frozenOrderMargin > 0 && (
                     <div className="text-[9.5px] text-muted-foreground">
                       挂单冻结 {formatUsd(frozenOrderMargin)} U

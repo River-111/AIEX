@@ -1,17 +1,19 @@
 import { PanelSkeleton } from '@/shared/ui/PanelSkeleton';
 import { PanelHeaderSlot } from '@/shared/ui/panelHeaderSlot';
 import { AnimatePresence, motion, useReducedMotion, MotionConfig } from 'motion/react';
-import { Suspense, useState, type ComponentProps, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Maximize2 } from 'lucide-react';
 import { cn } from '@/shared/lib/cn';
 import { useNewsStore } from '@/shared/news-feed/newsStore';
 import { WorkspaceSplit } from './WorkspaceSplit';
-import { contains, labels, type DeskLayout, type Pane } from './deskLayout';
+import { contains, labels, remove, type DeskLayout, type Pane } from './deskLayout';
 import type { Editor } from './workflowLibrary';
 import { useDeskDrag } from './useDeskDrag';
 import { LayoutMenu } from './LayoutMenu';
 import { PaneThumbnail } from './PaneThumbnail';
+import { OpenPaneMenu, PaneContextMenu, type PaneMenuTarget } from './PaneContextMenu';
+import { PanelFocusButton } from './PanelFocusButton';
 
 const skeletons = {
   chart: 'chart', market: 'table', favorites: 'table', detail: 'metrics',
@@ -39,7 +41,25 @@ export function DeskPanels({
   focus?: Pane;
   editor?: Editor;
 }) {
+  const [menu, setMenu] = useState<PaneMenuTarget | null>(null);
+  const dismiss = useCallback(() => setMenu(null), []);
+  const remaining = menu ? remove(layout, menu.id) : null;
   const [historyHeader, setHistoryHeader] = useState<HTMLDivElement | null>(null);
+  const [historyFull, setHistoryFull] = useState(false);
+  useEffect(() => {
+    if (!historyFull) return;
+    if (!historyHeader) {
+      setHistoryFull(false);
+      return;
+    }
+    function exit(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('[role=dialog]')) {
+        setHistoryFull(false);
+      }
+    }
+    window.addEventListener('keydown', exit);
+    return () => window.removeEventListener('keydown', exit);
+  }, [historyFull, historyHeader]);
   const reduced = useReducedMotion();
   const { stage, hover, start, suppress } = useDeskDrag(layout, save);
   function render(node: DeskLayout, update: (n: DeskLayout) => void, path: string): ReactNode {
@@ -67,27 +87,43 @@ export function DeskPanels({
     }
     const active = focus && node.tabs.includes(focus) ? focus : node.active;
     const solo = active === 'chart' && node.tabs.length === 1;
+    const expanded = active === 'history' && historyFull;
     return (
       <section
         data-desk-group={path}
+        onContextMenu={event => {
+          const el = event.target;
+          if (event.defaultPrevented || !(el instanceof Element) || !event.currentTarget.contains(el) ||
+              el.closest('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=dialog],[role=menu],a[href]')) return;
+          event.preventDefault();
+          const tab = el.closest<HTMLElement>('[data-strip] [data-pane]')?.dataset.pane;
+          const id = node.tabs.find(t => t === tab) ?? active;
+          setMenu({ id, x: event.clientX, y: event.clientY });
+        }}
         onPointerDown={e=>{
           const el=e.target as HTMLElement;
           if(active==='chart'&&!focus&&el.closest('[data-chart-drag]')&&!el.closest('button,input,select,label,[role=dialog],[role=radiogroup]'))start(e,'chart');
         }}
-        className="@container/rail relative flex h-full min-h-0 flex-col overflow-hidden rounded-xl bg-card text-xs"
+        className={cn(
+          '@container/rail flex min-h-0 flex-col overflow-hidden bg-card text-xs',
+          expanded ? 'fixed inset-0 z-30' : 'relative h-full rounded-xl',
+        )}
       >
         {!focus && !solo && (
           <div
             data-strip=""
             onPointerDown={(e) => {
-              if (e.target === e.currentTarget) start(e, active);
+              if (!expanded && e.target === e.currentTarget) start(e, active);
             }}
             className={cn(
-              'flex shrink-0 cursor-grab items-center gap-1 select-none',
+              'flex shrink-0 items-center gap-1 select-none',
+              !expanded && 'cursor-grab',
               'overflow-x-auto px-2 py-1.5 [scrollbar-width:none]',
             )}
           >
-            {node.tabs.map((id) => (
+            {expanded ? (
+              <span className="shrink-0 px-2 py-1.5 text-[13px] font-medium">{labels.history}</span>
+            ) : node.tabs.map((id) => (
               <button
                 key={id}
                 data-pane={id}
@@ -107,7 +143,16 @@ export function DeskPanels({
               </button>
             ))}
             {active === 'history' && (
-              <div ref={setHistoryHeader} className="ml-auto flex shrink-0 cursor-default pr-1 empty:hidden" />
+              <>
+                <div ref={setHistoryHeader} className="ml-auto flex shrink-0 cursor-default" />
+                <div className="sticky right-0 shrink-0 bg-card">
+                  <PanelFocusButton
+                    full={expanded}
+                    label={expanded ? '还原成交记录' : '放大成交记录'}
+                    onToggle={() => setHistoryFull((full) => !full)}
+                  />
+                </div>
+              </>
             )}
             {(active === 'market' || active === 'favorites') && marketTools(active)}
             {(active === 'news' || active === 'calendar') && (
@@ -166,7 +211,15 @@ export function DeskPanels({
           />
         )}
         <div ref={stage} className="relative min-h-0 flex-1">
-          {render(layout, save, '')}
+          <OpenPaneMenu.Provider value={setMenu}>
+            {render(layout, save, '')}
+          </OpenPaneMenu.Provider>
+          {menu && contains(layout, menu.id) && (
+            <PaneContextMenu target={menu} dismiss={dismiss} close={remaining ? () => {
+              if (menu.id === 'history') setHistoryFull(false);
+              save(remaining);
+            } : undefined} />
+          )}
           {hover && (
             <motion.div
               initial={{ opacity: 0 }}

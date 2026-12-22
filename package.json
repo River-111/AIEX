@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "toobit:setup": "node server/toobit/setup.mjs",
+    "toobit": "node server/toobit/server.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "log:today": "node scripts/git-log-report.mjs --since=midnight --title='今日变更日志'",

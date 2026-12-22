@@ -50,3 +50,12 @@ test('general and prospective questions keep normal routing', () => {
 test('missing named contract cannot fall back to selected BTC', () => {
   assert.match(ask({ selected: btc }, 'XRP为什么开空'), /没有找到/);
 });
+
+test('confidence questions use the selected fill and never reconstruct missing scores', () => {
+  const q = '这笔信号置信度 68 是怎么算出来的？';
+  assert.match(ask({ selected: btc }, q), /无法反推/);
+  const entry = fill(eth, '发布数据');
+  entry.aiDecision.confidence = 68;
+  entry.aiDecision.trace = { engine: 'DeepSeek', direction: [], scoring: ['模型自评 68 分'] };
+  assert.match(ask({ entryFillId: entry.id }, q, { positions: [], tradeHistory: [entry] }), /模型自评 68/);
+});

@@ -1,3 +1,4 @@
+import { US_STOCKS } from '../../shared/paper-engine/cashMarket.ts';
 import type { SymbolCode } from '@/shared/binance/types';
 
 export type AssetCategory = 'crypto' | 'stock' | 'spot';
@@ -110,19 +111,9 @@ export const CRYPTO_ASSETS: ChartAsset[] = [
 
 for (const asset of CRYPTO_ASSETS) asset.coreSymbol = asset.id;
 
-export const STOCK_ASSETS: ChartAsset[] = [
-  { id: 'NVDA', label: 'NVDA', nameZh: '英伟达', category: 'stock', tvSymbol: 'NASDAQ:NVDA' },
-  { id: 'AAPL', label: 'AAPL', nameZh: '苹果', category: 'stock', tvSymbol: 'NASDAQ:AAPL' },
-  { id: 'MSFT', label: 'MSFT', nameZh: '微软', category: 'stock', tvSymbol: 'NASDAQ:MSFT' },
-  { id: 'AMZN', label: 'AMZN', nameZh: '亚马逊', category: 'stock', tvSymbol: 'NASDAQ:AMZN' },
-  { id: 'GOOGL', label: 'GOOGL', nameZh: '谷歌', category: 'stock', tvSymbol: 'NASDAQ:GOOGL' },
-  { id: 'META', label: 'META', nameZh: 'Meta', category: 'stock', tvSymbol: 'NASDAQ:META' },
-  { id: 'TSLA', label: 'TSLA', nameZh: '特斯拉', category: 'stock', tvSymbol: 'NASDAQ:TSLA' },
-  { id: 'AVGO', label: 'AVGO', nameZh: '博通', category: 'stock', tvSymbol: 'NASDAQ:AVGO' },
-  { id: 'TSM', label: 'TSM', nameZh: '台积电', category: 'stock', tvSymbol: 'NYSE:TSM' },
-  { id: 'NFLX', label: 'NFLX', nameZh: '奈飞', category: 'stock', tvSymbol: 'NASDAQ:NFLX' },
-  { id: 'AMD', label: 'AMD', nameZh: '超威半导体', category: 'stock', tvSymbol: 'NASDAQ:AMD' },
-];
+export const STOCK_ASSETS: ChartAsset[] = US_STOCKS.map(([id, nameZh, exchange]) => ({
+  id, label: id, nameZh, category: 'stock', tvSymbol: exchange + ':' + id,
+}));
 
 export const SPOT_ASSETS: ChartAsset[] = CRYPTO_ASSETS.map(({id,label,nameZh})=>({
   id:'SPOT:'+id, label, nameZh, category:'spot', tvSymbol:'BINANCE:'+id,

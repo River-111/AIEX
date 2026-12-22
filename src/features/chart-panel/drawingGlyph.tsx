@@ -30,10 +30,10 @@ function labelWidth(text: string, available: number) {
   );
 }
 
-function label(x: number, y: number, text: string, available: number, color?: string) {
+function label(x: number, y: number, text: string, available: number, color?: string, rewardRisk?: string) {
   const width = labelWidth(text, available);
   return (
-    <g transform={`translate(${Math.max(0, Math.min(x, available - width))},${y - 10})`}>
+    <g data-rr={rewardRisk} transform={`translate(${Math.max(0, Math.min(x, available - width))},${y - 10})`}>
       <rect
         width={width}
         height="20"
@@ -270,7 +270,7 @@ export function DrawingGlyph({
       const slH = Math.abs(entryPt.y - slPt.y);
       const tpDist = Math.abs(tpA.price - entryA.price);
       const slDist = Math.abs(slA.price - entryA.price);
-      const rr = slDist > 0 ? tpDist / slDist : 0;
+      const rr = slDist > 0 ? (tpDist / slDist).toFixed(2) : '—';
       const tpPct = entryA.price > 0 ? (tpDist / entryA.price) * 100 : 0;
       const slPct = entryA.price > 0 ? (slDist / entryA.price) * 100 : 0;
       const sideLabel = shape === 'longPos' ? '做多' : '做空';
@@ -291,9 +291,10 @@ export function DrawingGlyph({
           {label(
             xLeft + Math.max(4, boxW / 2 - 58),
             entryPt.y,
-            `${sideLabel} · R:R ${rr.toFixed(2)} · 入场 ${formatPrice(entryA.price, symbol)}`,
+            `${sideLabel} · R:R ${rr} · 入场 ${formatPrice(entryA.price, symbol)}`,
             width,
             'var(--foreground)',
+            rr,
           )}
           {label(xLeft + 4, slPt.y, `止损 ${formatPrice(slA.price, symbol)} (-${slPct.toFixed(2)}%)`, width, 'var(--sell)')}
         </>

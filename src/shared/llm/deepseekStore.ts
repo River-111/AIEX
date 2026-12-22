@@ -11,6 +11,9 @@ export type DeepSeekAction = 'LONG' | 'SHORT' | 'HOLD' | 'CLOSE_POSITION';
 export interface DeepSeekDecision {
   action: DeepSeekAction;
   confidence: number; // 0 - 100
+  rawConfidence?: number | null;
+  confidenceReason?: string;
+  marketEvidence?: string[];
   /** AI 结合信号确定性与当前波动率建议的基准杠杆（2~20，最终仍受风控硬上限约束） */
   suggestedLeverage?: number;
   headline: string;
@@ -24,8 +27,9 @@ export interface DeepSeekDecision {
 export interface DeepSeekContextInput {
   symbol: SymbolCode;
   lastPrice: number;
-  priceChange24hPct: number;
-  fundingRate: number;
+  priceChange24hPct?: number;
+  fundingRate?: number;
+  rawAtrPct: number;
   atrSwingPct: number;
   bidImbalancePct: number;
   avg5: number;
@@ -148,7 +152,8 @@ export async function analyzeWithDeepSeek(
 
   const news = input.activeNews;
   const cacheKey = JSON.stringify([
-    input.symbol,
+    input.symbol, input.lastPrice, input.rawAtrPct, input.atrSwingPct, input.bidImbalancePct,
+    input.avg5, input.avg20, input.priceChange24hPct, input.fundingRate,
     news && [news.id, news.importance, news.sentiment, !!news.aiScored],
     input.symbolPositions.map(p => [p.id, p.side, p.size, p.entryPrice, p.leverage]),
     input.smartMoney && [input.smartMoney.dominantSide, input.smartMoney.consensusPct, input.smartMoney.longCount, input.smartMoney.shortCount],
@@ -204,6 +209,7 @@ async function fetchDecision(input: DeepSeekContextInput, store: DeepSeekState):
 {
   "action": "LONG" | "SHORT" | "HOLD" | "CLOSE_POSITION",
   "confidence": 60到95之间的整数,
+  "confidenceReason": "用输入中的具体数值说明支持该评分的证据和限制把握的因素，50字内，不虚构权重、概率或缺失数据",
   "suggestedLeverage": 3到15之间的整数,
   "headline": "不超过28个字的中文核心结论",
   "reasons": ["不超过36字的中文依据1（语义+盘面）", "不超过36字的中文依据2（聪明钱/持仓维度）"],
@@ -231,9 +237,11 @@ async function fetchDecision(input: DeepSeekContextInput, store: DeepSeekState):
           .join('；')
       : '当前空仓';
 
+  const percent = (value: number | undefined, digits: number, scale = 1) =>
+    value !== undefined && Number.isFinite(value) ? (value * scale).toFixed(digits) + '%' : '暂无';
   const userPrompt = `标的: ${input.symbol}
-最新价: ${input.lastPrice} | 24h涨跌: ${input.priceChange24hPct.toFixed(2)}% | 资金费率: ${(input.fundingRate * 100).toFixed(4)}%
-短周期均价: 5m=${input.avg5.toFixed(2)} vs 20m=${input.avg20.toFixed(2)} | 10档买盘占比: ${input.bidImbalancePct}% | 当前ATR波段基准: ${input.atrSwingPct}%
+最新价: ${input.lastPrice} | 24h涨跌: ${percent(input.priceChange24hPct, 2)} | 资金费率: ${percent(input.fundingRate, 4, 100)}
+短周期均价: 5m=${input.avg5.toPrecision(7)} vs 20m=${input.avg20.toPrecision(7)} | 10档买盘占比: ${input.bidImbalancePct}% | 1m ATR14: ${input.rawAtrPct}% | ATR波段基准: ${input.atrSwingPct}%
 【当前情报】
 ${newsBlock}
 【聪明钱动向】
@@ -249,7 +257,7 @@ ${posBlock}
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ],
-    max_tokens: 360,
+    max_tokens: 480,
   };
   // deepseek-chat 支持 temperature 与 json_object；deepseek-reasoner 不强制传 temperature
   if (store.model === 'deepseek-chat') {
@@ -281,6 +289,7 @@ ${posBlock}
   const parsed = JSON.parse(jsonMatch[0]) as {
     action?: string;
     confidence?: number;
+    confidenceReason?: string;
     suggestedLeverage?: number;
     headline?: string;
     reasons?: string[];
@@ -299,9 +308,17 @@ ${posBlock}
       : undefined;
 
   const latencyMs = Math.round(performance.now() - t0);
+  const rawConfidence = Number(parsed.confidence);
   const decision: DeepSeekDecision = {
+    confidenceReason: typeof parsed.confidenceReason === 'string' ? parsed.confidenceReason.trim().slice(0, 120) : undefined,
+    rawConfidence: Number.isFinite(rawConfidence) && rawConfidence ? rawConfidence : null,
+    marketEvidence: [
+      `研判价 ${input.lastPrice} · 5 / 20 分钟均价 ${input.avg5.toPrecision(7)} / ${input.avg20.toPrecision(7)} · 前十档买盘 ${input.bidImbalancePct}%`,
+      `1 分钟 ATR14 ${input.rawAtrPct}% · 24h 涨跌 ${percent(input.priceChange24hPct, 2)} · 资金费率 ${percent(input.fundingRate, 4, 100)}`,
+      smBlock + ' · ' + posBlock,
+    ],
     action,
-    confidence: Math.max(50, Math.min(96, Math.round(Number(parsed.confidence) || 72))),
+    confidence: Math.max(50, Math.min(96, Math.round(rawConfidence || 72))),
     suggestedLeverage,
     headline: parsed.headline?.trim() || 'DeepSeek 已完成盘面与情报研判',
     reasons:
@@ -320,6 +337,7 @@ ${posBlock}
 export interface HeadlineEnrichment {
   zh: string;
   impact: number; // 10 - 98
+  rawImpact?: number | null;
   sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   reason: string;
 }
@@ -396,7 +414,8 @@ export async function enrichHeadlinesWithDeepSeek(
           ? entry.sentiment
           : 'NEUTRAL';
       const reason = entry.reason?.trim() || 'DeepSeek 综合语义与市场关联度评估';
-      mapped[orig] = { zh, impact, sentiment, reason };
+      const raw = Number(entry.impact);
+      mapped[orig] = { zh, impact, sentiment, reason, rawImpact: Number.isFinite(raw) && raw ? raw : null };
     });
     return Object.keys(mapped).length > 0 ? mapped : null;
   } catch {

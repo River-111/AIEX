@@ -3,6 +3,7 @@ import { useMemo, useRef, useState } from 'react';
 import { BrainCircuit, CheckCircle2, CircleDot, Crosshair, Sparkles, Square, X } from 'lucide-react';
 import { GlassButton, GlassTabs } from '@/components/liquid-glass';
 import { AssistantMarkdown } from '@/features/ai-copilot';
+import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { cn, formatPrice, formatSignedUsd } from '@/shared/lib/cn';
 import { useDeepSeekStore } from '@/shared/llm/deepseekStore';
@@ -33,7 +34,9 @@ export function SniperConsolePanel() {
   const bars = useSniperStore((s) => s.bars);
   const interval = useSniperStore((s) => s.interval);
   const riskUsd = useSniperStore((s) => s.riskUsd);
-  const maxLeverage = useSniperStore((s) => s.maxLeverage);
+  const limits = useAiProStore(s => s.guardrails);
+  const maxLeverage = Math.min(useSniperStore(s => s.maxLeverage), limits.maxLeverage);
+  const leverages = [...LEV_PRESETS.filter(l => l < limits.maxLeverage), limits.maxLeverage];
   const setRiskUsd = useSniperStore((s) => s.setRiskUsd);
   const setMaxLeverage = useSniperStore((s) => s.setMaxLeverage);
 
@@ -77,7 +80,7 @@ export function SniperConsolePanel() {
     const rawQty = riskUsd / (slDist + feePerUnit);
     const stepDecimals = activeSymbol === 'BTCUSDT' ? 3 : activeSymbol === 'ETHUSDT' ? 2 : 1;
     const factor = 10 ** stepDecimals;
-    const maxAffordableNotional = availableBalance * 0.92 * maxLeverage;
+    const maxAffordableNotional = Math.min(limits.maxSingleOrderUsd, availableBalance * 0.92 * maxLeverage);
     const cappedQty = Math.min(rawQty, maxAffordableNotional / execPrice);
     const size = Math.max(1 / factor, Math.floor(cappedQty * factor) / factor);
     const notional = size * execPrice;
@@ -89,7 +92,7 @@ export function SniperConsolePanel() {
       notional,
       margin,
     };
-  }, [blueprint, execOverride, livePrice, riskUsd, activeSymbol, availableBalance, maxLeverage]);
+  }, [blueprint, execOverride, livePrice, riskUsd, activeSymbol, availableBalance, maxLeverage, limits.maxSingleOrderUsd]);
 
   async function runDeepSeekSniperBrief() {
     if (aiStreaming) {
@@ -339,7 +342,7 @@ export function SniperConsolePanel() {
               <div className="flex items-center justify-between">
                 <span className="text-[10px] text-muted-foreground">杠杆上限</span>
                 <div className="flex gap-1">
-                  {LEV_PRESETS.map((lv) => (
+                  {leverages.map((lv) => (
                     <button
                       key={lv}
                       type="button"

@@ -1,17 +1,20 @@
+import { useDepthAlerts } from '@/shared/layout/depthAlerts';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { fetchBinancePublicJson } from '@/shared/binance/publicRest';
 import { parseAggregate } from '@/shared/binance/tradeSequence';
 import type { MarketTrade } from '@/shared/binance/types';
+import { snapshot, type Snapshot } from './depthHistory';
 import { durations, type Sample } from './heatModel';
 import type { BinanceChartInterval } from '@/shared/binance/publicRest';
 
 export type SampleKind = 'depth' | 'footprint';
 type Book = { T?: number; E?: number; bids: [string, string][]; asks: [string, string][] };
-type Listener = (samples: Sample[], stale: boolean) => void;
+type Listener = (samples: Sample[], stale: boolean, history: Snapshot[]) => void;
 const rooms = new Map<string, ReturnType<typeof collect>>();
 
 function collect(symbol: string, kind: SampleKind) {
-  const books: Sample[][] = [];
+  let books: Snapshot[] = [];
+  const tape = new Map<string, MarketTrade>();
   const trades = new Map<string, Sample>();
   const listeners = new Set<() => void>();
   const controller = new AbortController();
@@ -37,15 +40,19 @@ function collect(symbol: string, kind: SampleKind) {
     try {
       if (kind === 'depth') {
         const result = await fetchBinancePublicJson<Book>('/fapi/v1/depth?symbol='+symbol+'&limit=100', controller.signal);
-        const time = Math.floor(Number(result.T ?? result.E) / 1000);
+        const ms = Number(result.T ?? result.E);
+        const time = Math.floor(ms / 1000);
         if (!Number.isFinite(time) || !time) throw new Error('No exchange timestamp');
         const rows = [
           ...result.bids.map(([p,q]) => ({ time, price: +p, buy: +q, sell: 0 })),
           ...result.asks.map(([p,q]) => ({ time, price: +p, sell: +q, buy: 0 })),
         ].filter(s => s.price > 0 && s.buy+s.sell > 0);
-        if (!rows.length) throw new Error('No book');
-        books.push(rows);
-        if (books.length > 240) books.shift();
+        const last = books.at(-1);
+        if (!rows.some(r=>r.buy) || !rows.some(r=>r.sell) || (last && ms <= last.ms)) throw new Error('Invalid book');
+        const next = snapshot(ms,rows,failed ? undefined : last,[...tape.values()]);
+        useDepthAlerts.setState({[symbol]: next.changes[0]});
+        books = [...books.filter(b=>ms-b.ms<3600000).slice(-239),next];
+        for (const [id,t] of tape) if (t.time <= ms) tape.delete(id);
       } else {
         const result = await fetchBinancePublicJson<Record<string, unknown>[]>(
           '/fapi/v1/aggTrades?symbol='+symbol+'&limit=500', controller.signal,
@@ -63,9 +70,13 @@ function collect(symbol: string, kind: SampleKind) {
     if (!controller.signal.aborted) emit();
   }
 
-  const stop = kind === 'footprint' && useMarketStore.subscribe((state, previous) => {
+  const stop = useMarketStore.subscribe((state, previous) => {
     if (state.activeSymbol === symbol && state.recentTrades !== previous.recentTrades) {
-      state.recentTrades.forEach(add);
+      if (kind === 'footprint') state.recentTrades.forEach(add);
+      else {
+        for (const t of state.recentTrades) if (t.time > (books.at(-1)?.ms ?? 0)) tape.set(t.id,t);
+        while (tape.size > 12000) tape.delete(tape.keys().next().value!);
+      }
     }
   });
   const flush = kind === 'footprint' ? window.setInterval(emit, 600) : undefined;
@@ -74,15 +85,17 @@ function collect(symbol: string, kind: SampleKind) {
   return {
     listeners,
     stale: () => failed,
+    history: () => books,
     samples(interval: BinanceChartInterval) {
       if (kind === 'footprint') return Array.from(trades.values());
       // Keep the last snapshot in each candle. Summing snapshots would count
       // standing limit orders repeatedly and exaggerate liquidity.
       const selected = new Map<number, Sample[]>();
-      for (const rows of books) selected.set(Math.floor(rows[0].time / durations[interval]), rows);
+      for (const {rows} of books) selected.set(Math.floor(rows[0].time / durations[interval]), rows);
       return [...selected.values()].flat();
     },
     dispose() {
+      if (kind === 'depth') useDepthAlerts.setState({[symbol]:undefined});
       controller.abort();
       if (stop) stop();
       clearInterval(flush);
@@ -96,7 +109,7 @@ export function watchSamples(symbol: string, interval: BinanceChartInterval, kin
   const key = symbol + ':' + kind;
   const room = rooms.get(key) ?? collect(symbol, kind);
   rooms.set(key, room);
-  const deliver = () => onData(room.samples(interval), room.stale());
+  const deliver = () => onData(room.samples(interval), room.stale(), room.history());
   room.listeners.add(deliver);
   deliver();
   return () => {
